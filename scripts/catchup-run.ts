@@ -68,8 +68,25 @@ const last4 = (value: string) => value.replace(/[^A-Za-z0-9]/g, "").slice(-4);
 
 /** Excluded by the owner, by name. Written here so the list is auditable. */
 const EXCLUDED_NAMES = ["Paula Rose", "Sherrie Woods"] as const;
-/** Excluded by invoice: Jobber reports paid AND a balance, so it is unusable. */
-const EXCLUDED_INVOICES = ["6830"] as const;
+/**
+ * Excluded by invoice number. Empty on purpose, and the mechanism stays.
+ *
+ * #6830 used to sit here because Jobber reported it `paid` AND carried a $60
+ * balance, which made it unusable: we could not tell a stale label from a real
+ * payment. `lib/invoice-settlement.ts` now decides that from the balance and
+ * the evaluator uses it, so the invoice is simply owing and may be chased.
+ */
+const EXCLUDED_INVOICES: readonly string[] = Object.freeze([]);
+
+/**
+ * THE LAST RUNG OF THE LADDER. The ladder owns days 10 to 35 and sends on the
+ * rung dates; this script owns everything PAST day 35, where no rung is left.
+ *
+ * The split is what stops the two paths messaging one customer on one day. It
+ * is a scope rule, not a safety net: the ledger's per-contact-per-day index is
+ * what makes a double message impossible. Both, and in that order.
+ */
+const LADDER_LAST_RUNG_DAY = 35;
 
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / 86_400_000;
 
@@ -122,9 +139,42 @@ async function main(): Promise<void> {
     },
   });
 
-  const pastDue = invoices
+  const withDueDate = invoices
     .map(row => ({ ...row, dueOn: invoiceCalendarDate(row.dueAt) }))
-    .filter(row => row.dueOn !== null && dayNumber(sendDate) - dayNumber(row.dueOn) >= 1);
+    .filter(row => row.dueOn !== null);
+  const dayPastDue = (row: { dueOn: string | null }) => dayNumber(sendDate) - dayNumber(row.dueOn as string);
+  const pastDue = withDueDate.filter(row => dayPastDue(row) > LADDER_LAST_RUNG_DAY);
+  const ownedByTheLadder = withDueDate.filter(row => {
+    const day = dayPastDue(row);
+    return day >= 1 && day <= LADDER_LAST_RUNG_DAY;
+  });
+  console.log(`${TAG} past day ${LADDER_LAST_RUNG_DAY} (this script): ${pastDue.length}`);
+  console.log(`${TAG} still inside the ladder, left alone here: ${ownedByTheLadder.length}`);
+  console.log(`${TAG} not yet due: ${withDueDate.length - pastDue.length - ownedByTheLadder.length}`);
+
+  /**
+   * ALREADY MESSAGED, SO NEVER AGAIN. An invoice whose ledger carries an
+   * ACCEPTED message on a channel is finished on that channel, whatever day
+   * number it has reached since.
+   *
+   * The ledger's own index is keyed on the day number, so without this a
+   * customer texted at day 71 would be texted again at day 76 as a brand new
+   * row. That is a second message to someone who already got one. The index
+   * cannot see it; only this can.
+   *
+   * It reads ACCEPTED only. A row that failed, or that came back without a
+   * provider message id, is not a message anyone received.
+   */
+  const accepted = await prisma.notificationLedger.findMany({
+    where: { accountId: ACCOUNT_ID, state: "accepted" },
+    select: { invoiceId: true, channel: true, scheduledOn: true, dayPastDue: true },
+  });
+  const acceptedByInvoice = new Map<string, { channel: string; on: string; day: number }[]>();
+  for (const row of accepted) {
+    acceptedByInvoice.set(row.invoiceId, [...(acceptedByInvoice.get(row.invoiceId) ?? []),
+      { channel: row.channel, on: row.scheduledOn.toISOString().slice(0, 10), day: row.dayPastDue }]);
+  }
+  console.log(`${TAG} invoices with an accepted message already: ${acceptedByInvoice.size}`);
 
   const byCustomer = new Map<string, typeof pastDue>();
   for (const row of pastDue) {
@@ -141,8 +191,15 @@ async function main(): Promise<void> {
       dropped.push(`${clientName}: excluded by name`);
       continue;
     }
-    const kept = rows.filter(row => !EXCLUDED_INVOICES.includes(String(row.invoiceNumber) as never));
-    if (kept.length === 0) { dropped.push(`${clientName}: every invoice excluded`); continue; }
+    const notExcluded = rows.filter(row => !EXCLUDED_INVOICES.includes(String(row.invoiceNumber)));
+    const kept = notExcluded.filter(row => {
+      const already = acceptedByInvoice.get(row.jobberInvoiceId) ?? [];
+      if (already.length === 0) return true;
+      dropped.push(`${clientName} #${row.invoiceNumber}: already messaged `
+        + `(${already.map(a => `${a.on}/day${a.day}/${a.channel}`).join(" ")})`);
+      return false;
+    });
+    if (kept.length === 0) { dropped.push(`${clientName}: nothing left to send`); continue; }
 
     const customer = rows[0].customer;
     // Live, so a duplicate created since the last sync holds this customer.
