@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { planLadderStep, planLadderDay, type LadderStepInput } from "../lib/notification-ladder-plan";
-import { ORIGINAL_DAY10_SMS_BODY } from "../lib/notification-copy-policy";
+import { OWNER_DAY10_SMS_BODY } from "../lib/notification-copy-policy";
 import { PROPOSED_DAY15_SMS_FEE_WARNING_BODY } from "../lib/notification-day15-pilot";
 import {
   DAY20_SMS_BODY, DAY25_SMS_BODY, DAY30_SMS_BODY_SUSPENDED, DAY30_SMS_BODY_UNVERIFIED,
-  type SuspensionEvidence,
+  bodyAssertsASuspension, type SuspensionEvidence,
 } from "../lib/notification-ladder-copy";
+import { OWNER_DAY30_ASSERTED_BODY, DAY30_ASSERTED_BODIES } from "../lib/ladder-owner-copy";
 
 /**
  * The one worker's judgement, for every rung of the ladder.
@@ -54,7 +55,7 @@ const reasons = (over: Partial<LadderStepInput>) => {
 // ------------------------------------------------------- every rung's words
 
 test("each homeowner rung sends its own pinned text", () => {
-  for (const [day, body] of [[10, ORIGINAL_DAY10_SMS_BODY], [20, DAY20_SMS_BODY], [25, DAY25_SMS_BODY]] as const) {
+  for (const [day, body] of [[10, OWNER_DAY10_SMS_BODY], [20, DAY20_SMS_BODY], [25, DAY25_SMS_BODY]] as const) {
     const action = planLadderStep(step({ dayPastDue: day }));
     assert.equal(action.kind, "send_message", `day ${day}`);
     if (action.kind !== "send_message") return;
@@ -92,9 +93,16 @@ test("day 30 tells the truth about suspension either way", () => {
     assert.equal(unproven.body, DAY30_SMS_BODY_UNVERIFIED);
     assert.ok(!/have been temporarily suspended/.test(unproven.body));
   }
+  // With proof, the owner's own asserted wording (2026-11-29) is what sends.
   const proven = planLadderStep(step({ dayPastDue: 30, suspensionEvidence: SUSPENDED }));
   assert.equal(proven.kind, "send_message");
-  if (proven.kind === "send_message") assert.equal(proven.body, DAY30_SMS_BODY_SUSPENDED);
+  if (proven.kind === "send_message") {
+    assert.equal(proven.body, OWNER_DAY30_ASSERTED_BODY);
+    assert.match(proven.body, /have been temporarily suspended/);
+    // The superseded asserted body must still make the same claim, so the two
+    // cannot drift into disagreeing about what "asserted" means.
+    assert.ok(DAY30_ASSERTED_BODIES.every(bodyAssertsASuspension));
+  }
 });
 
 test("suspension evidence for a DIFFERENT client does not change day 30's words", () => {

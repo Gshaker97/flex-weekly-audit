@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { planLadderStep, type LadderStepInput } from "../lib/notification-ladder-plan";
-import { ORIGINAL_DAY10_SMS_BODY } from "../lib/notification-copy-policy";
+import { OWNER_DAY10_SMS_BODY } from "../lib/notification-copy-policy";
 
 /** A step that passes every check, so each test can spoil exactly one thing. */
 const step = (over: Partial<LadderStepInput> = {}): LadderStepInput => ({
@@ -29,7 +29,7 @@ test("a homeowner rung plans ONE message on two channels, same words", () => {
   assert.equal(action.kind, "send_message");
   if (action.kind !== "send_message") return;
   assert.deepEqual([...action.channels], ["sms", "email"]);
-  assert.equal(action.body, ORIGINAL_DAY10_SMS_BODY);
+  assert.equal(action.body, OWNER_DAY10_SMS_BODY);
   assert.equal(action.email.body, action.body, "the email must carry the text's exact words");
   assert.equal(action.email.subject, "Invoice #7226 is 10 days past due");
   assert.equal(action.contactId, "contact-1");

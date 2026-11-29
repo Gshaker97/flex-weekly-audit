@@ -38,9 +38,10 @@
  */
 import { ladderMilestone, type InvoiceReminderCategory } from "./invoice-reminder-clock";
 import { ORIGINAL_DAY10_SMS_BODY } from "./notification-copy-policy";
+import { chooseLadderBody, type AssertedCopyHold } from "./ladder-owner-copy";
 import {
   PROPOSED_DAY15_SMS_FEE_WARNING_BODY, day15SmsCopyWarnsWithoutClaiming,
-  termsEvidenceSupportsWarning, type Day15TermsEvidence,
+  termsEvidenceSupportsWarning, type Day15TermsEvidence, type Day15FeeEvidence,
 } from "./notification-day15-pilot";
 import {
   LADDER_SMS_BODIES, ladderWarningCopyIsValid, ladderCopyClaims,
@@ -88,6 +89,15 @@ export type LadderStepInput = Readonly<{
 
   termsEvidence: Day15TermsEvidence | null;
   suspensionEvidence: SuspensionEvidence | null;
+  /**
+   * Jobber's own proof of a 3% late fee on THIS invoice, or null.
+   *
+   * Null is the ordinary case and the honest default: measured 2026-11-29,
+   * no open past-due invoice carries a fee line at all. When it is null the
+   * owner's asserted wording is held back and the approved warning is sent
+   * instead, with the reason named.
+   */
+  feeEvidence?: Day15FeeEvidence | null;
 }>;
 
 export type LadderAction =
@@ -105,6 +115,10 @@ export type LadderAction =
       kind: "send_message"; dayPastDue: number; contactId: string; body: string;
       /** What these words actually claim, read from the words themselves. */
       claims: readonly LadderClaim[];
+      /** True when the owner's asserted wording is what is being sent. */
+      assertedCopy: boolean;
+      /** Why the asserted wording was held back, when it was. */
+      assertedCopyHeldReason: AssertedCopyHold | null;
       /** Always ["sms", "email"]. Read from the delivery policy, not inlined. */
       channels: readonly ("sms" | "email")[];
       email: LadderEmail;
@@ -114,33 +128,25 @@ export type LadderAction =
 const hold = (dayPastDue: number, reasons: readonly string[]): LadderAction =>
   Object.freeze({ kind: "hold", dayPastDue, reasons: Object.freeze([...new Set(reasons)].sort()) });
 
-/** The homeowner text for a rung, or null if this rung has no pinned homeowner copy. */
-function homeownerBody(step: LadderStepInput): { body: string; valid: boolean } | null {
-  switch (step.dayPastDue) {
-    case 10:
-      // Day 10 is the untouched original, and it already satisfies the shared
-      // rule: it mentions late fees only as something to avoid, and claims
-      // nothing about the account. Checked against that rule rather than
-      // trusted, so a later edit to it cannot slip past unvalidated.
-      return { body: ORIGINAL_DAY10_SMS_BODY, valid: ladderWarningCopyIsValid(ORIGINAL_DAY10_SMS_BODY) };
-    case 15: {
-      const body = PROPOSED_DAY15_SMS_FEE_WARNING_BODY;
-      return { body, valid: day15SmsCopyWarnsWithoutClaiming(body) };
-    }
-    case 20:
-    case 25: {
-      const body = LADDER_SMS_BODIES[step.dayPastDue as 20 | 25];
-      return { body, valid: ladderWarningCopyIsValid(body) };
-    }
-    case 30: {
-      // The only rung whose words depend on a fact about the account. With no
-      // suspension on record the conditional body is correct, not a fallback.
-      const chosen = day30Copy(step.suspensionEvidence, step.jobberClientId);
-      return { body: chosen.body, valid: day30CopyIsValid(chosen.body, chosen.suspensionProven) };
-    }
-    default:
-      return null;
-  }
+/**
+ * The homeowner text for a rung, or null if this rung has no pinned copy.
+ *
+ * The words themselves, and the choice between the owner's asserted wording and
+ * the approved warning, live in `ladder-owner-copy.ts`. This stays a lookup so
+ * there is one place that decides what a rung says, and it is not here.
+ */
+function homeownerBody(step: LadderStepInput): {
+  body: string; valid: boolean; asserted: boolean; heldReason: AssertedCopyHold | null;
+} | null {
+  const chosen = chooseLadderBody(step.dayPastDue, {
+    invoiceId: step.invoiceId,
+    jobberClientId: step.jobberClientId,
+    feeEvidence: step.feeEvidence ?? null,
+    suspensionEvidence: step.suspensionEvidence,
+  });
+  if (!chosen) return null;
+  return { body: chosen.body, valid: chosen.valid, asserted: chosen.asserted,
+    heldReason: chosen.heldReason };
 }
 
 /**
@@ -226,6 +232,7 @@ export function planLadderStep(step: LadderStepInput): LadderAction {
   return Object.freeze({
     kind: "send_message", dayPastDue: day, contactId: step.homeownerContactId as string,
     body: copy.body, claims: Object.freeze(ladderCopyClaims(copy.body)),
+    assertedCopy: copy.asserted, assertedCopyHeldReason: copy.heldReason,
     channels, email,
   });
 }

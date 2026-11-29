@@ -249,6 +249,25 @@ async function main(): Promise<void> {
   const plan = planLadderDay(steps, today);
   console.log(`${TAG} ladder plan ${JSON.stringify(plan.summary)}`);
 
+  // Which wording each planned rung would actually use. The owner's asserted
+  // texts (2026-11-29) only send with evidence behind them, so this says per
+  // rung whether the assertion is live or the approved warning is standing in,
+  // and why. It prints no body - only which of the two pinned texts it is.
+  const wording = new Map<string, number>();
+  for (const action of plan.actions) {
+    if (action.kind !== "send_message") continue;
+    const key = action.assertedCopy
+      ? `day ${action.dayPastDue}: the owner's asserted wording`
+      : `day ${action.dayPastDue}: approved warning instead (${action.assertedCopyHeldReason})`;
+    wording.set(key, (wording.get(key) ?? 0) + 1);
+  }
+  if (wording.size) {
+    console.log(`${TAG} ===== which wording each rung would send =====`);
+    for (const [key, count] of [...wording].sort()) {
+      console.log(`${TAG}   ${String(count).padStart(3)} x  ${key}`);
+    }
+  }
+
   // ---- turn each planned message into a send decision --------------------
   const locationId = process.env.GHL_LOCATION_ID?.trim();
   const credential = process.env.GHL_API_KEY?.trim();
