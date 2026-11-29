@@ -5,6 +5,7 @@ import { classifyLinkedJobRework } from "./reminder-rework-notes";
 import type { LinkedJobsResult } from "./reminder-job-notes-source";
 import { nativeSmsOverlapHolds, type NativeSmsAttestation } from "./reminder-native-sms-overlap";
 import { chooseDestinationByAddress, type AddressParts } from "./reminder-destination-address";
+import { invoiceSettlement, NEVER_COLLECT_STATUSES } from "./invoice-settlement";
 
 /**
  * Evaluate-only reminder runner.
@@ -33,7 +34,19 @@ import { chooseDestinationByAddress, type AddressParts } from "./reminder-destin
  *    Missing history is unknown history, never "nothing was sent".
  */
 const OPEN_STATUSES = new Set(["awaiting_payment", "past_due"]);
-const SETTLED_STATUSES = new Set(["paid", "void", "bad_debt"]);
+/**
+ * RETIRED 2026-11-28. This used to be `new Set(["paid", "void", "bad_debt"])`
+ * and anything in it was reported as "no longer owes", whatever the balance
+ * said. Jobber leaves `paid` on an invoice after a refund reverses the card
+ * payment and after a part payment, so that set quietly took every one of
+ * those off the ladder: #6830 came back `status=paid balance=6000` - $60 still
+ * owing - and was reported settled. The one correct rule lives in
+ * `lib/invoice-settlement.ts` and is imported instead of restated here.
+ *
+ * `void` and `bad_debt` keep their old answer: they are off the books and are
+ * never chased whatever the balance is, which `NEVER_COLLECT_STATUSES` says in
+ * one place for the whole codebase.
+ */
 /** Compared case-insensitively; the GHL client reports stage names lowercased. */
 const OVERDUE_STAGE = "invoice overdue";
 /** The only milestone the Day 15 email path can ever reach. */
@@ -446,14 +459,36 @@ export async function evaluateReminders(input: {
     const status = (source.invoiceStatus ?? "").toLowerCase();
     const balance = source.balanceCents;
 
+    // SETTLED IS DECIDED BY THE BALANCE, NEVER BY JOBBER'S LABEL ALONE.
+    //
+    // `invoiceSettlement` is the single definition: a known, collectable status
+    // plus readable amounts, and then the balance decides. So an invoice Jobber
+    // still labels `paid` while money is sitting on it comes back "owing" and
+    // is chased, which is the whole point of this change.
+    //
     // "No longer owes money" is reported separately from "not eligible for a
     // reminder". A settled invoice is not a hold; there is nothing to decide.
-    if (SETTLED_STATUSES.has(status) || (typeof balance === "number" && balance <= 0)) {
+    const settlement = invoiceSettlement(status, source.totalCents, balance);
+    // Off the books, whatever the balance says. Their old answer, unchanged.
+    const neverCollect = NEVER_COLLECT_STATUSES.some(
+      never => never === status && never !== "draft");
+    if (settlement === "settled" || neverCollect) {
       row.decision = "no_longer_owes";
       holds.push(`settled_in_source: status=${status || "unknown"} balance=${balance ?? "unknown"}`);
       continue;
     }
-    if (!OPEN_STATUSES.has(status)) { holds.push(`source_status_not_open: ${status || "unknown"}`); continue; }
+    // A `paid` label with money genuinely outstanding is the one status outside
+    // OPEN_STATUSES that may proceed, and only because the amounts proved it.
+    // Everything else unknown is still refused by name.
+    if (settlement !== "owing" && !OPEN_STATUSES.has(status)) {
+      holds.push(`source_status_not_open: ${status || "unknown"}`); continue;
+    }
+    if (settlement === "owing" && !OPEN_STATUSES.has(status)) {
+      // Not a hold. Recorded so a run says plainly which invoices are being
+      // chased despite their label, rather than it being invisible.
+      notes.push(`chased_despite_${status || "unknown"}_label: #${candidate.invoiceNumber ?? "?"}`
+        + ` balance=${balance}`);
+    }
     if (typeof balance !== "number" || !Number.isSafeInteger(balance) || balance <= 0) {
       holds.push("source_balance_unknown"); continue;
     }

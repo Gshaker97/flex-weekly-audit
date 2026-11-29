@@ -599,3 +599,119 @@ test("suppression never turns into a send: sendsAttempted stays 0 in every case"
     assert.equal(plan.sendsAttempted, 0);
   }
 });
+
+// --- Settled is decided by the balance, never by Jobber's label alone ---
+//
+// Added 2026-11-28. Until then `SETTLED_STATUSES` reported anything Jobber
+// labelled `paid` as "no longer owes", whatever the balance said - so every
+// refunded and part-paid invoice silently left the ladder. #6830 came back
+// `status=paid balance=6000` with $60 still owing and was reported settled.
+
+const settlementRun = (patch: Partial<SourceInvoice>) =>
+  run({ readers: readers({ readInvoice: async () => sourceInvoice(patch) }) });
+
+test("a paid label with money still owing is chased, not reported settled", async () => {
+  // The exact shape of #6830: Jobber still says paid, the balance says $60.
+  const plan = await settlementRun({ invoiceStatus: "paid", totalCents: 6000, balanceCents: 6000 });
+  const [row] = plan.rows;
+  assert.notEqual(row.decision, "no_longer_owes");
+  assert.ok(!row.holds.some(hold => hold.startsWith("settled_in_source")));
+  assert.ok(!row.holds.some(hold => hold.startsWith("source_status_not_open")));
+  assert.equal(row.balanceCents, 6000);
+  assert.equal(row.milestoneDay, 10);
+});
+
+test("the paid label makes no difference at all: it decides exactly as an open one does", async () => {
+  // THE REAL ASSERTION. Rather than naming one expected outcome, this proves the
+  // label has stopped mattering: the same invoice under `paid` and under
+  // `past_due` reaches the same decision, the same holds and the same rung. If
+  // some later gate holds it, it holds both of them for the same reason.
+  const amounts = { totalCents: 6000, balanceCents: 6000 } as const;
+  const paid = await settlementRun({ invoiceStatus: "paid", ...amounts });
+  const open = await settlementRun({ invoiceStatus: "past_due", ...amounts });
+  assert.equal(paid.rows[0].decision, open.rows[0].decision);
+  assert.deepEqual(paid.rows[0].holds, open.rows[0].holds);
+  assert.equal(paid.rows[0].milestoneDay, open.rows[0].milestoneDay);
+  assert.equal(paid.rows[0].audience, open.rows[0].audience);
+  // The only difference is the note that says the label was overridden.
+  assert.ok(paid.notes.some(note => note.startsWith("chased_despite_paid_label")));
+  assert.ok(!open.notes.some(note => note.startsWith("chased_despite")));
+});
+
+test("chasing a paid-labelled invoice is recorded in the run's notes, not hidden", async () => {
+  const plan = await settlementRun({ invoiceStatus: "paid", totalCents: 6000, balanceCents: 6000 });
+  assert.ok(plan.notes.some(note => note === "chased_despite_paid_label: #9001 balance=6000"),
+    JSON.stringify(plan.notes));
+});
+
+test("a paid label with nothing owing is still settled", async () => {
+  const plan = await settlementRun({ invoiceStatus: "paid", totalCents: 13700, balanceCents: 0 });
+  assert.equal(plan.rows[0].decision, "no_longer_owes");
+  assert.ok(plan.rows[0].holds.some(hold => hold.startsWith("settled_in_source")));
+});
+
+test("an open label with nothing owing is settled, exactly as before", async () => {
+  for (const status of ["past_due", "awaiting_payment"]) {
+    const plan = await settlementRun({ invoiceStatus: status, balanceCents: 0 });
+    assert.equal(plan.rows[0].decision, "no_longer_owes", status);
+  }
+  // A credit balance is not a debt either.
+  const credit = await settlementRun({ invoiceStatus: "past_due", balanceCents: -500 });
+  assert.equal(credit.rows[0].decision, "no_longer_owes");
+});
+
+test("void and bad debt are never chased, whatever the balance says", async () => {
+  // These are off the books. A balance on one of them is not a receivable, and
+  // a balance-only test would have let both through.
+  for (const status of ["void", "bad_debt"]) {
+    const plan = await settlementRun({ invoiceStatus: status, totalCents: 13700, balanceCents: 13700 });
+    assert.equal(plan.rows[0].decision, "no_longer_owes", status);
+    assert.ok(plan.rows[0].holds.some(hold => hold.startsWith("settled_in_source")), status);
+    assert.ok(!plan.notes.some(note => note.startsWith("chased_despite")), status);
+  }
+});
+
+test("a draft keeps its old answer and is refused by name", async () => {
+  const plan = await settlementRun({ invoiceStatus: "draft", totalCents: 13700, balanceCents: 13700 });
+  assert.notEqual(plan.rows[0].decision, "eligible");
+  assert.ok(plan.rows[0].holds.includes("source_status_not_open: draft"));
+});
+
+test("a paid label only gets through when the amounts actually prove the debt", async () => {
+  // A balance above the total is not a bigger debt, it is a figure this code
+  // does not understand - so the paid label is refused by name again.
+  const above = await settlementRun({ invoiceStatus: "paid", totalCents: 6000, balanceCents: 9000 });
+  assert.ok(above.rows[0].holds.includes("source_status_not_open: paid"));
+  assert.notEqual(above.rows[0].decision, "eligible");
+
+  // An unreadable total proves nothing either.
+  const noTotal = await settlementRun({ invoiceStatus: "paid", totalCents: null, balanceCents: 6000 });
+  assert.ok(noTotal.rows[0].holds.includes("source_status_not_open: paid"));
+
+  // And a negative total is not a debt.
+  const negative = await settlementRun({ invoiceStatus: "paid", totalCents: -6000, balanceCents: 6000 });
+  assert.ok(negative.rows[0].holds.includes("source_status_not_open: paid"));
+});
+
+test("an unrecognised status is still refused by name, not chased", async () => {
+  for (const status of ["weird", "", "PAID_IN_FULL", "pending"]) {
+    const plan = await settlementRun({ invoiceStatus: status, totalCents: 6000, balanceCents: 6000 });
+    assert.notEqual(plan.rows[0].decision, "eligible", status);
+    assert.ok(plan.rows[0].holds.some(hold => hold.startsWith("source_status_not_open")), status);
+  }
+});
+
+test("an open label with an unreadable balance still holds on the balance", async () => {
+  const plan = await settlementRun({ invoiceStatus: "past_due", balanceCents: null });
+  assert.ok(plan.rows[0].holds.includes("source_balance_unknown"));
+});
+
+test("the evaluator imports the one settlement rule instead of keeping its own list", () => {
+  const code = readFileSync("lib/reminder-evaluation.ts", "utf8");
+  assert.ok(code.includes('from "./invoice-settlement"'));
+  assert.ok(code.includes("invoiceSettlement(status, source.totalCents, balance)"));
+  // The local list is gone from the code. It survives only in the comment that
+  // records what it used to do and why it was wrong.
+  const live = code.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/.*$/gm, "$1");
+  assert.ok(!live.includes("SETTLED_STATUSES"));
+});
