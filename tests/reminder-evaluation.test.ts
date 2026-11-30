@@ -514,16 +514,34 @@ test("a send for a different milestone day does not suppress today's", async () 
   assert.deepEqual(row.channels.map(entry => entry.decision), ["eligible", "eligible"]);
 });
 
-test("ambiguous attribution holds, and never suppresses silently", async () => {
+test("an untieable message neither blocks nor suppresses", async () => {
+  // This test used to assert the opposite: an ambiguous message held the rung.
+  // Removed on the owner's instruction (2026-11-30). A message that cannot be
+  // tied to this invoice AND a rung is no evidence either way, so it does
+  // nothing at all — it does not hold, and it does not count as a send.
   const plan = await run({ readers: readers({
     ...day21(),
     sendHistory: async () => ({ complete: true, sends: [priorSend({ attribution: "ambiguous", messageId: "amb-1" })] }) }) });
   const row = plan.rows[0];
-  assert.equal(row.decision, "held");
-  assert.equal(hold(row, "ambiguous_send_attribution"),
-    "ambiguous_send_attribution: amb-1 cannot be tied to one invoice");
+  assert.equal(row.decision, "eligible", row.holds.join("; "));
+  assert.equal(hold(row, "ambiguous_send_attribution"), null, "no attribution hold any more");
   assert.deepEqual(row.channels.map(entry => entry.decision), ["eligible", "eligible"],
-    "an ambiguous message is not treated as proof of a send either way");
+    "an untieable message is still not proof of a send");
+  assert.ok(plan.notes.some(note => /prior_sends_not_tieable: .*1 past message/.test(note)),
+    `the set-aside history must still be reported: ${plan.notes.join(" | ")}`);
+});
+
+test("a pre-issue message cannot block a rung, whatever the opt-in says", async () => {
+  // The July 8 case: a text months before the invoice existed, naming no
+  // invoice and no day, which used to block every rung for that customer.
+  for (const optIn of [undefined, false, true] as const) {
+    const plan = await run({
+      readers: readers({ ...day21(), sendHistory: async () => ({ complete: true,
+        sends: [priorSend({ attribution: "predates_invoice", messageId: "july-8" })] }) }),
+      ...(optIn === undefined ? {} : { priorSendIgnoresPreIssueMessages: optIn }) });
+    const row = plan.rows[0];
+    assert.equal(row.decision, "eligible", `optIn=${optIn}: ${row.holds.join("; ")}`);
+  }
 });
 
 test("an uncertain send attempt holds", async () => {
@@ -562,16 +580,20 @@ test("history that cannot be read at all holds", async () => {
   }
 });
 
-test("a send with no channel or no milestone day holds rather than guessing", async () => {
-  for (const [patch, expected] of [
-    [{ channel: null }, "send_detail_unknown: synthetic-message has no channel"],
-    [{ milestoneDay: null }, "send_detail_unknown: synthetic-message has no milestone day"],
-  ] as const) {
+test("a send with no channel or no milestone day no longer holds", async () => {
+  // It used to hold on `send_detail_unknown` "rather than guessing". It still
+  // does not guess — it just stops blocking. A message naming the invoice but
+  // no rung (which is every message that names an invoice number) is set aside.
+  // What keeps a rung from going out twice is our own ledger's unique key, not
+  // this reading of GoHighLevel history.
+  for (const patch of [{ channel: null }, { milestoneDay: null }] as const) {
     const plan = await run({ readers: readers({
       ...day21(), sendHistory: async () => ({ complete: true, sends: [priorSend(patch)] }) }) });
     const row = plan.rows[0];
-    assert.equal(row.decision, "held");
-    assert.equal(hold(row, "send_detail_unknown"), expected);
+    assert.equal(row.decision, "eligible", `${JSON.stringify(patch)}: ${row.holds.join("; ")}`);
+    assert.equal(hold(row, "send_detail_unknown"), null);
+    assert.deepEqual(row.channels.map(entry => entry.decision), ["eligible", "eligible"],
+      "and it is still not counted as a send");
   }
 });
 
