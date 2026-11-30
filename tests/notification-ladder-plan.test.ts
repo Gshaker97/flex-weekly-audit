@@ -7,7 +7,10 @@ import {
   DAY20_SMS_BODY, DAY25_SMS_BODY, DAY30_SMS_BODY_SUSPENDED, DAY30_SMS_BODY_UNVERIFIED,
   bodyAssertsASuspension, type SuspensionEvidence,
 } from "../lib/notification-ladder-copy";
-import { OWNER_DAY30_ASSERTED_BODY, DAY30_ASSERTED_BODIES } from "../lib/ladder-owner-copy";
+import {
+  OWNER_DAY15_ASSERTED_BODY, OWNER_DAY30_ASSERTED_BODY, DAY30_ASSERTED_BODIES,
+} from "../lib/ladder-owner-copy";
+import { readFileSync } from "node:fs";
 
 /**
  * The one worker's judgement, for every rung of the ladder.
@@ -24,14 +27,15 @@ const TODAY = "2026-11-19";
 const CLIENT = "jobber-client-1";
 const ANGIE = { userId: "angie-user-id", displayName: "Angie Wiggins", approvalRef: "owner-2026-11-19" };
 
-const POLICY_TERMS = {
-  source: "company-late-fee-policy" as const,
-  policyRef: "late-fee-and-cancellation-policies",
-  effectiveFrom: "2026-01-01",
-  termsExcerpt: "A late fee of 3% may apply to invoices not paid within 15 days of the due date.",
-  statesLateFee: true as const,
-  observedAt: "2026-11-18T16:00:00.000Z",
-  evidenceRef: "policy-2026-11-18",
+/** Jobber's own arithmetic proof of a 3% fee on invoice "inv-1": $4.80 on $160. */
+const FEE_PROVEN = {
+  source: "jobber-invoice-line-item" as const,
+  invoiceId: "inv-1",
+  lineItemName: "Late fee",
+  feeMinor: 480,
+  baseMinor: 16_000,
+  observedAt: "2026-11-30T16:00:00.000Z",
+  evidenceRef: "jobber-line-item-1",
 };
 const SUSPENDED: SuspensionEvidence = {
   source: "operator-recorded-suspension", jobberClientId: CLIENT,
@@ -43,7 +47,7 @@ const step = (over: Partial<LadderStepInput> = {}): LadderStepInput => ({
   invoiceId: "inv-1", invoiceNumber: "7226", balanceMinor: 16_000, currency: "USD",
   invoiceIssuedOn: "2026-10-01", jobberClientId: CLIENT,
   homeownerContactId: "contact-1", assignee: ANGIE,
-  holds: [], alreadySent: false, termsEvidence: null, suspensionEvidence: null, ...over,
+  holds: [], alreadySent: false, suspensionEvidence: null, ...over,
 });
 
 const reasons = (over: Partial<LadderStepInput>) => {
@@ -65,24 +69,71 @@ test("each homeowner rung sends its own pinned text", () => {
   }
 });
 
-test("day 15 sends the fee WARNING, and only with evidence behind it", () => {
-  // Without evidence the rung is silent, even though the words are pinned.
-  assert.deepEqual([...reasons({ dayPastDue: 15, termsEvidence: null })],
-    ["invoice_terms_or_written_policy_must_support_the_fee_warning"]);
-
-  const action = planLadderStep(step({ dayPastDue: 15, termsEvidence: POLICY_TERMS }));
-  assert.equal(action.kind, "send_message");
+test("day 15 speaks with no written policy configured at all", () => {
+  // Was the one rung that stayed silent without an external citation. The
+  // owner removed that requirement on 2026-11-30: it now sends like the rest.
+  const action = planLadderStep(step({ dayPastDue: 15 }));
+  assert.equal(action.kind, "send_message", "day 15 must not hold for want of a policy citation");
   if (action.kind !== "send_message") return;
   assert.equal(action.body, PROPOSED_DAY15_SMS_FEE_WARNING_BODY);
   assert.match(action.body, /may apply/);
-  assert.ok(!/has been applied/.test(action.body), "never assert the fee");
+  assert.ok(!/has been applied/.test(action.body), "never assert the fee without Jobber's proof");
+  assert.equal(action.assertedCopy, false);
+  assert.equal(action.assertedCopyHeldReason, "no_late_fee_on_this_invoice_in_jobber");
+  assert.deepEqual([...action.channels], ["sms", "email"]);
 });
 
-test("an invoice issued before the policy took effect gets no fee warning", () => {
-  assert.deepEqual([...reasons({ dayPastDue: 15, termsEvidence: POLICY_TERMS, invoiceIssuedOn: "2025-12-31" })],
-    ["invoice_terms_or_written_policy_must_support_the_fee_warning"]);
-  assert.deepEqual([...reasons({ dayPastDue: 15, termsEvidence: POLICY_TERMS, invoiceIssuedOn: null })],
-    ["invoice_terms_or_written_policy_must_support_the_fee_warning"]);
+test("day 15 asserts the fee only when Jobber proves it on THIS invoice", () => {
+  const proven = planLadderStep(step({ dayPastDue: 15, feeEvidence: FEE_PROVEN }));
+  assert.equal(proven.kind, "send_message");
+  if (proven.kind === "send_message") {
+    assert.equal(proven.body, OWNER_DAY15_ASSERTED_BODY);
+    assert.match(proven.body, /has been applied/);
+    assert.equal(proven.assertedCopy, true);
+    assert.equal(proven.assertedCopyHeldReason, null);
+  }
+
+  // Another invoice's fee proves nothing about this one.
+  const wrongInvoice = planLadderStep(step({
+    dayPastDue: 15, feeEvidence: { ...FEE_PROVEN, invoiceId: "inv-2" } }));
+  assert.equal(wrongInvoice.kind, "send_message");
+  if (wrongInvoice.kind === "send_message") {
+    assert.equal(wrongInvoice.body, PROPOSED_DAY15_SMS_FEE_WARNING_BODY);
+    assert.equal(wrongInvoice.assertedCopy, false);
+  }
+
+  // A fee that is not 3% proves nothing either.
+  const notThreePercent = planLadderStep(step({
+    dayPastDue: 15, feeEvidence: { ...FEE_PROVEN, feeMinor: 500 } }));
+  assert.equal(notThreePercent.kind, "send_message");
+  if (notThreePercent.kind === "send_message") {
+    assert.equal(notThreePercent.body, PROPOSED_DAY15_SMS_FEE_WARNING_BODY);
+    assert.equal(notThreePercent.assertedCopy, false);
+  }
+});
+
+test("the invoice issue date no longer gates day 15", () => {
+  // The policy effective-date rule went with the citation. An old invoice is
+  // reminded like any other; what it may SAY is still decided by Jobber.
+  for (const issued of ["2025-12-31", null] as const) {
+    const action = planLadderStep(step({ dayPastDue: 15, invoiceIssuedOn: issued }));
+    assert.equal(action.kind, "send_message", `issued=${issued}`);
+    if (action.kind === "send_message") {
+      assert.equal(action.body, PROPOSED_DAY15_SMS_FEE_WARNING_BODY);
+      assert.equal(action.assertedCopy, false);
+    }
+  }
+});
+
+test("no module reads a late-fee policy environment variable any more", () => {
+  for (const file of [
+    "lib/notification-ladder-plan.ts", "lib/ladder-owner-copy.ts",
+    "scripts/ladder-send.ts", "scripts/ladder-morning-cron.ts",
+  ]) {
+    const code = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+    assert.ok(!/FLEXX_LATE_FEE_POLICY/.test(code), `${file} still reads a policy variable`);
+    assert.ok(!/writtenPolicyEvidence/.test(code), `${file} still builds policy evidence`);
+  }
 });
 
 test("day 30 tells the truth about suspension either way", () => {
@@ -217,7 +268,7 @@ test("every reason is reported at once, deduplicated and sorted", () => {
 test("a day's plan accounts for every step handed to it", () => {
   const plan = planLadderDay([
     step({ dayPastDue: 10 }),
-    step({ dayPastDue: 15, termsEvidence: POLICY_TERMS }),
+    step({ dayPastDue: 15 }),
     step({ dayPastDue: 20 }),
     step({ dayPastDue: 21 }),
     step({ dayPastDue: 25, holds: ["contact_opted_out"] }),
