@@ -729,40 +729,53 @@ export async function evaluateReminders(input: {
       if (!history.complete) {
         holds.push(`send_history_incomplete: ${history.incompleteReason || "history could not be read in full"}`);
       }
-      // A message sent strictly before the invoice's issue day cannot be about
-      // this invoice. Dismissing it is OPT-IN: with the option off it is held
-      // exactly as an ambiguous message is, so nothing changes for any caller
-      // that does not ask for it. Messages at or after issuance, messages with
-      // an unusable timestamp, and messages naming this invoice are never
-      // dismissed by this rule.
-      const dismissPreIssue = input.priorSendIgnoresPreIssueMessages === true;
-      const sends = history.sends.map(send => send.attribution !== "predates_invoice" ? send : {
-        ...send,
-        attribution: (dismissPreIssue ? "other_invoice" : "ambiguous") as PriorSend["attribution"],
-      });
-      // "other_invoice" is dropped here and nowhere else: that is the one case
-      // that must never suppress this invoice's reminder.
-      const relevant = sends.filter(send => send.attribution !== "other_invoice");
-      for (const send of relevant) {
-        if (send.attribution === "ambiguous") {
-          holds.push(`ambiguous_send_attribution: ${send.messageId} cannot be tied to one invoice`);
-          continue;
-        }
+      // A PAST GOHIGHLEVEL MESSAGE ONLY INFORMS THIS DECISION IF IT CAN BE TIED
+      // TO BOTH THIS INVOICE AND A RUNG.
+      //
+      // It used to work the other way round: anything that could not be tied
+      // held the reminder, on the reasoning that an untieable message MIGHT be
+      // this rung. In practice that reasoning silenced real reminders on real
+      // debts for years-old history nobody could resolve. The clearest case,
+      // measured 2026-11-30: a July 8 text to one customer reading "Our
+      // apologies, please disregard the message. You are current on your
+      // invoices" — a human retraction, four months before the invoice in
+      // question even existed — permanently blocked every rung for that
+      // customer, because it names no invoice and no day and so can never
+      // become tieable. It was the single largest hold reason in the system.
+      //
+      // Removed on the owner's instruction (2026-11-30). An untieable message
+      // is now treated as what it is: no evidence either way. It neither sends
+      // nor blocks.
+      //
+      // THIS DOES NOT WEAKEN DUPLICATE PROTECTION. What stops a rung going out
+      // twice is our own send ledger, whose unique key is
+      // (account, invoice, dayPastDue, audience, channel) — a second row for
+      // the same rung cannot exist, whatever GoHighLevel's history looks like.
+      // A GoHighLevel message that IS tieable still suppresses its channel
+      // below, so a send we can actually see is still honoured.
+      const tieable = history.sends.filter(
+        (send): send is PriorSend & { channel: SendChannel; milestoneDay: number } =>
+          send.attribution === "exact" && send.channel !== null && send.milestoneDay !== null);
+      const untieable = history.sends.length - tieable.length;
+      if (untieable > 0) {
+        // Reported, never silent: the audit should be able to see how much
+        // history was set aside, without it changing the outcome.
+        notes.push(`prior_sends_not_tieable: #${candidate.invoiceNumber ?? "?"} `
+          + `${untieable} past message(s) could not be tied to this invoice and a rung, `
+          + `so they neither sent nor blocked`);
+      }
+      for (const send of tieable) {
         if (!send.confirmed) {
           holds.push(`uncertain_send_attempt: ${send.messageId} may or may not have gone out`);
-          continue;
-        }
-        if (send.channel === null || send.milestoneDay === null) {
-          holds.push(`send_detail_unknown: ${send.messageId} has no ${send.channel === null ? "channel" : "milestone day"}`);
         }
       }
       const channelBlind = Array.isArray(input.channelBlindMilestones) &&
         input.channelBlindMilestones.includes(today.dayPastDue);
       const suppressing = new Map<SendChannel, string>();
       let blockedBy: { messageId: string; channel: SendChannel } | null = null;
-      for (const send of relevant) {
-        if (send.attribution !== "exact" || !send.confirmed) continue;
-        if (send.channel === null || send.milestoneDay !== today.dayPastDue) continue;
+      for (const send of tieable) {
+        if (!send.confirmed) continue;
+        if (send.milestoneDay !== today.dayPastDue) continue;
         if (!suppressing.has(send.channel)) suppressing.set(send.channel, send.messageId);
         if (channelBlind && !blockedBy) blockedBy = { messageId: send.messageId, channel: send.channel };
       }

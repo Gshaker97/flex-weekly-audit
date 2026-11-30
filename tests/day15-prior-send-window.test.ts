@@ -104,37 +104,43 @@ test("baseline: with no history at all the invoice is a candidate", async () => 
   assert.equal(plan.sendsAttempted, 0);
 });
 
-test("DEFAULT OFF: a pre-issue message holds exactly as an ambiguous one does", async () => {
-  const plan = await run({ complete: true, sends: [send()] });
-  assert.ok(plan.rows[0].holds.some(h => h.startsWith("ambiguous_send_attribution")),
-    plan.rows[0].holds.join(" | "));
-  assert.notEqual(plan.rows[0].decision, "eligible");
+test("no untieable message holds, with the option off or on", async () => {
+  // These tests used to pin an opt-in: with it off, a pre-issue message held
+  // exactly as an ambiguous one did. The owner removed that whole requirement
+  // on 2026-11-30 — a message that cannot be tied to this invoice AND a rung
+  // is no evidence either way, so it never holds, and the opt-in no longer
+  // changes anything. What stops a rung repeating is our own ledger.
+  const untieable = [
+    send(),                                                      // pre-issue
+    send({ attribution: "ambiguous" }),                          // at or after issuance
+    send({ attribution: "ambiguous", confirmed: false }),         // and unconfirmed
+    send({ attribution: "exact", milestoneDay: null }),           // names the invoice, no rung
+    send({ attribution: "exact", channel: null }),                // no channel
+  ];
+  for (const one of untieable) {
+    for (const optIn of [undefined, false, true] as const) {
+      const plan = await run({ complete: true, sends: [one] },
+        optIn === undefined ? {} : { priorSendIgnoresPreIssueMessages: optIn });
+      assert.equal(plan.rows[0].decision, "eligible",
+        `${one.messageId}/${one.attribution}/optIn=${optIn}: ${plan.rows[0].holds.join(" | ")}`);
+      assert.equal(plan.sendsAttempted, 0, "evaluating still never sends");
+    }
+  }
 });
 
-test("OPTED IN: a pre-issue message no longer holds", async () => {
-  const plan = await run({ complete: true, sends: [send()] },
-    { priorSendIgnoresPreIssueMessages: true });
-  assert.deepEqual(plan.rows[0].holds, []);
-  assert.equal(plan.rows[0].decision, "eligible");
-  assert.equal(plan.sendsAttempted, 0);
-});
-
-test("OPTED IN: a message at or after issuance still holds", async () => {
-  const plan = await run({ complete: true, sends: [send({ attribution: "ambiguous" })] },
-    { priorSendIgnoresPreIssueMessages: true });
-  assert.ok(plan.rows[0].holds.some(h => h.startsWith("ambiguous_send_attribution")));
-});
-
-test("OPTED IN: the same-day legacy Day 15 SMS still holds the email", async () => {
-  // The legacy text fires on the same Day 15 this email would. The reader can
-  // only mark it "predates_invoice" if it was sent before the invoice existed,
-  // and a Day 15 text never is — so it arrives as ambiguous and holds.
+test("KNOWN CONSEQUENCE: the legacy Day 15 SMS no longer holds our Day 15 email", async () => {
+  // Worth a test of its own because it is a real loss, not a tidy-up. The
+  // legacy GoHighLevel Day 15 text fires on the same day this email would, and
+  // it arrives as "ambiguous" (it can only be dated pre-issue if it went out
+  // before the invoice existed, and a Day 15 text never does). It used to hold
+  // the email. It no longer can — our ledger does not know about sends made by
+  // GoHighLevel's own automation, so nothing on this path dedupes against it.
   const plan = await run({ complete: true,
     sends: [send({ messageId: "legacy-day15-sms", attribution: "ambiguous", channel: "sms" })] },
     { priorSendIgnoresPreIssueMessages: true });
-  assert.ok(plan.rows[0].holds.some(h => h.includes("legacy-day15-sms")),
-    plan.rows[0].holds.join(" | "));
-  assert.notEqual(plan.rows[0].decision, "eligible");
+  assert.equal(plan.rows[0].decision, "eligible", plan.rows[0].holds.join(" | "));
+  assert.ok(!plan.rows[0].holds.some(h => h.includes("legacy-day15-sms")),
+    "the legacy text is set aside, not honoured");
 });
 
 test("OPTED IN: incomplete history still holds, pre-issue messages or not", async () => {
@@ -150,26 +156,10 @@ test("OPTED IN: unavailable history still holds", async () => {
   assert.ok(plan.rows[0].holds.some(h => h.startsWith("send_history_unavailable")));
 });
 
-test("OPTED IN: a message naming THIS invoice is never dismissed by date", async () => {
-  // "exact" survives whatever its timestamp is; only unnumbered messages are
-  // ever dated, and the reader proves that separately below.
-  const plan = await run({ complete: true,
-    sends: [send({ messageId: "names-7226", attribution: "exact", milestoneDay: null })] },
-    { priorSendIgnoresPreIssueMessages: true });
-  assert.ok(plan.rows[0].holds.some(h => h.startsWith("send_detail_unknown")),
-    plan.rows[0].holds.join(" | "));
-  assert.notEqual(plan.rows[0].decision, "eligible");
-});
-
-test("OPTED IN: an unconfirmed pre-issue send is dismissed only on its date, not its doubt", async () => {
-  // Dismissal happens before the confirmed check, so an unconfirmed pre-issue
-  // message drops out too. That is correct: it still cannot be about this
-  // invoice. An unconfirmed message at or after issuance does still hold.
-  const after = await run({ complete: true,
-    sends: [send({ messageId: "maybe-sent", attribution: "ambiguous", confirmed: false })] },
-    { priorSendIgnoresPreIssueMessages: true });
-  assert.ok(after.rows[0].holds.some(h => h.startsWith("ambiguous_send_attribution")));
-});
+// Both of the tests that stood here asserted the old rule: that a message
+// naming THIS invoice with no rung held on `send_detail_unknown`, and that an
+// unconfirmed ambiguous message held too. Neither holds any more, and the
+// consolidated test above covers both shapes across every opt-in setting.
 
 /* ------------------------------------------------------------------ */
 /* The reader's own classification, against a real message shape.      */
