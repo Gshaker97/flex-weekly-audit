@@ -51,7 +51,6 @@ import {
   LADDER_CUSTOMER_MESSAGE_DAYS, LADDER_INTERNAL_TASK_DAYS, ladderCustomerChannels,
 } from "../lib/notification-ladder-sender-policy";
 import { planDailyReminders } from "../lib/reminder-daily-plan";
-import type { Day15TermsEvidence } from "../lib/notification-day15-pilot";
 
 const TAG = "[ladder-morning]";
 
@@ -75,23 +74,6 @@ function configuredExclusions(): string[] | null {
   const raw = process.env.FLEXX_REMINDER_VERIFIED_EXCLUSIONS;
   if (typeof raw !== "string" || !raw.trim()) return null;
   return raw.split(",").map(value => value.trim()).filter(Boolean);
-}
-
-/**
- * The written policy, as evidence that a fee MAY apply. Supplied from the
- * environment rather than pinned, because it is a statement about a document
- * that exists outside this repository; without it day 15 plans nothing.
- */
-function writtenPolicyEvidence(): Day15TermsEvidence | null {
-  const ref = process.env.FLEXX_LATE_FEE_POLICY_REF;
-  const from = process.env.FLEXX_LATE_FEE_POLICY_EFFECTIVE_FROM;
-  const excerpt = process.env.FLEXX_LATE_FEE_POLICY_EXCERPT;
-  if (!ref?.trim() || !from?.trim() || !excerpt?.trim()) return null;
-  return {
-    source: "company-late-fee-policy", policyRef: ref.trim(), effectiveFrom: from.trim(),
-    termsExcerpt: excerpt, statesLateFee: true,
-    observedAt: new Date().toISOString(), evidenceRef: `env:${ref.trim()}`,
-  };
 }
 
 /** Angie's GoHighLevel user id is an account identifier, so it is never in git. */
@@ -187,9 +169,8 @@ async function main() {
     }
   }
 
-  const terms = writtenPolicyEvidence();
   const assignee = internalAssignee();
-  console.log(`${TAG} written late-fee policy evidence: ${terms ? "supplied" : "ABSENT (day 15 will hold)"}`);
+  // Day 15 no longer waits on a written-policy citation; see notification-ladder-plan.ts.
   console.log(`${TAG} internal assignee: ${assignee ? "configured" : "ABSENT (days 21 and 35 will hold)"}`);
 
   // ----- turn the evaluation into ladder steps -------------------------------
@@ -233,7 +214,6 @@ async function main() {
       assignee,
       holds: [],
       alreadySent: false,
-      termsEvidence: row.milestoneDay === 15 ? terms : null,
       // Nothing in this system records a suspension, so day 30 plans the
       // conditional words. That is the correct body, not a fallback.
       suspensionEvidence: null,

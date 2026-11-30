@@ -39,10 +39,7 @@
 import { ladderMilestone, type InvoiceReminderCategory } from "./invoice-reminder-clock";
 import { ORIGINAL_DAY10_SMS_BODY } from "./notification-copy-policy";
 import { chooseLadderBody, type AssertedCopyHold } from "./ladder-owner-copy";
-import {
-  PROPOSED_DAY15_SMS_FEE_WARNING_BODY, day15SmsCopyWarnsWithoutClaiming,
-  termsEvidenceSupportsWarning, type Day15TermsEvidence, type Day15FeeEvidence,
-} from "./notification-day15-pilot";
+import { type Day15FeeEvidence } from "./notification-day15-pilot";
 import {
   LADDER_SMS_BODIES, ladderWarningCopyIsValid, ladderCopyClaims,
   day30Copy, day30CopyIsValid, type LadderClaim, type SuspensionEvidence,
@@ -87,7 +84,6 @@ export type LadderStepInput = Readonly<{
   /** True = already sent, false = not sent, null = we could not tell. */
   alreadySent: boolean | null;
 
-  termsEvidence: Day15TermsEvidence | null;
   suspensionEvidence: SuspensionEvidence | null;
   /**
    * Jobber's own proof of a 3% late fee on THIS invoice, or null.
@@ -210,10 +206,14 @@ export function planLadderStep(step: LadderStepInput): LadderAction {
   const copy = homeownerBody(step);
   if (!copy) return hold(day, ["no_pinned_copy_for_this_day"]);
 
-  // Day 15 is the one rung whose words make a claim about a charge, so it needs
-  // evidence that something actually permits the warning for THIS invoice.
-  if (day === 15 && !termsEvidenceSupportsWarning(step.termsEvidence, step.invoiceId, step.invoiceIssuedOn))
-    return hold(day, ["invoice_terms_or_written_policy_must_support_the_fee_warning"]);
+  // Day 15 used to need a separate written-policy citation before it could
+  // speak at all, which made it the one rung that stayed silent while every
+  // other rung sent. Removed on the owner's instruction (2026-11-30): day 15
+  // now follows the same rule as days 20, 25 and 30 — the words are chosen by
+  // what Jobber shows, in `chooseLadderBody`. With no fee on the invoice it
+  // sends the approved warning ("may apply"); only Jobber's own proof of a 3%
+  // fee promotes it to the asserted wording. Nothing here can assert a fee
+  // that Jobber does not show, so the claim is still never made falsely.
 
   // Rule 2: the chosen words are re-checked against their own validator. A
   // pinned string that has drifted becomes silence and a reason, never a send.

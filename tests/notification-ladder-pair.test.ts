@@ -19,7 +19,6 @@ const step = (over: Partial<LadderStepInput> = {}): LadderStepInput => ({
   assignee: null,
   holds: [],
   alreadySent: false,
-  termsEvidence: null,
   suspensionEvidence: null,
   ...over,
 });
@@ -63,14 +62,24 @@ test("an internal rung is still a task and messages nobody", () => {
   assert.notEqual(action.kind, "send_message", "day 21 must never message the customer");
 });
 
-test("a rung whose words fail their validator still sends neither half", () => {
-  // Day 15 without the written-policy evidence: the fee warning is unsupported.
-  const action = planLadderStep(step({ dayPastDue: 15, termsEvidence: null }));
-  assert.equal(action.kind, "hold");
-  if (action.kind !== "hold") return;
-  assert.ok(
-    action.reasons.includes("invoice_terms_or_written_policy_must_support_the_fee_warning"),
-    action.reasons.join(","));
+test("day 15 plans a whole pair, and a held day 15 still sends neither half", () => {
+  // This test used to prove the opposite: day 15 held because no written policy
+  // was configured. The owner removed that requirement on 2026-11-30, so the
+  // rung now plans both halves — and the pair rule still governs it.
+  const sending = planLadderStep(step({ dayPastDue: 15 }));
+  assert.equal(sending.kind, "send_message", "day 15 no longer waits on a policy citation");
+  if (sending.kind === "send_message") {
+    assert.deepEqual([...sending.channels], ["sms", "email"]);
+    assert.equal(sending.email.body, sending.body, "one message, not two different ones");
+    assert.ok(!/has been applied/.test(sending.body), "no fee claim without Jobber's proof");
+    assert.equal(sending.assertedCopy, false);
+  }
+
+  // What still holds it holds BOTH halves: never a text on its own.
+  for (const spoiled of [{ homeownerContactId: null }, { holds: ["contact_opted_out"] }]) {
+    const held = planLadderStep(step({ dayPastDue: 15, ...spoiled }));
+    assert.equal(held.kind, "hold", JSON.stringify(spoiled));
+  }
 });
 
 test("an upstream hold still blocks both halves", () => {

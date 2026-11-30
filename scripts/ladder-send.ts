@@ -54,7 +54,6 @@ import { createLadderTransport, LADDER_TRANSPORT_MODE } from "../lib/ladder-tran
 import { createPrismaNotificationLedger } from "../lib/notification-ledger";
 import { GHL_NOTIFICATION_CONTRACT, parseGhlRecipient } from "../lib/notification-ghl-contract";
 import { isOwing } from "../lib/invoice-settlement";
-import type { Day15TermsEvidence } from "../lib/notification-day15-pilot";
 
 const TAG = "[ladder-send]";
 const ACCOUNT_ID = "flexx";
@@ -69,18 +68,6 @@ function configuredExclusions(): string[] | null {
   const raw = process.env.FLEXX_REMINDER_VERIFIED_EXCLUSIONS;
   if (typeof raw !== "string" || !raw.trim()) return null;
   return raw.split(",").map(value => value.trim()).filter(Boolean);
-}
-
-function writtenPolicyEvidence(): Day15TermsEvidence | null {
-  const ref = process.env.FLEXX_LATE_FEE_POLICY_REF;
-  const from = process.env.FLEXX_LATE_FEE_POLICY_EFFECTIVE_FROM;
-  const excerpt = process.env.FLEXX_LATE_FEE_POLICY_EXCERPT;
-  if (!ref?.trim() || !from?.trim() || !excerpt?.trim()) return null;
-  return {
-    source: "company-late-fee-policy", policyRef: ref.trim(), effectiveFrom: from.trim(),
-    termsExcerpt: excerpt, statesLateFee: true,
-    observedAt: new Date().toISOString(), evidenceRef: `env:${ref.trim()}`,
-  };
 }
 
 async function main(): Promise<void> {
@@ -208,8 +195,8 @@ async function main(): Promise<void> {
     + `${daily.droppedToCap} row(s) dropped to the cap`);
 
   // ---- the ladder's own decision for each eligible rung -------------------
-  const terms = writtenPolicyEvidence();
-  console.log(`${TAG} written late-fee policy evidence: ${terms ? "supplied" : "ABSENT (day 15 will hold)"}`);
+  // Day 15 no longer waits on a written-policy citation: it sends like every
+  // other rung, and its words are chosen by what Jobber shows on the invoice.
 
   const steps: LadderStepInput[] = [];
   const stepRows: typeof cached = [];
@@ -240,7 +227,6 @@ async function main(): Promise<void> {
       jobberClientId: cachedRow.customer?.jobberClientId ?? "",
       homeownerContactId: destinations.get(row.jobberInvoiceId)?.contactId ?? null,
       assignee: null, holds: [], alreadySent: false,
-      termsEvidence: row.milestoneDay === 15 ? terms : null,
       suspensionEvidence: null,
     });
     stepRows.push(cachedRow);
