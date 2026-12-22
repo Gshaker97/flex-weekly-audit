@@ -192,10 +192,11 @@ const plan = (over: Partial<Parameters<typeof planLadderSend>[0]> = {}) => planL
   identity: allowed, sendOn: TODAY, ...over,
 });
 
-test("the email half holds with its own reason while the domain is unverified, and the text still goes", () => {
-  // This test states the current, deliberate behaviour. When somebody verifies
-  // the domain and flips the pinned flag, the second half of it changes - which
-  // is the point: the change is visible here rather than silent.
+test("both halves go once the domain is verified, and the email half holds by itself when it is not", () => {
+  // Written to cover BOTH states deliberately, so the behaviour is visible here
+  // rather than silent. As of 2026-12-22 the pinned flag is true and the first
+  // branch is the live one; the second is what the hold looked like, and what it
+  // would look like again if the domain were ever un-verified.
   const decision = plan();
   assert.equal(decision.state, "send");
   if (LADDER_EMAIL_SENDER.sendingDomainVerified) {
@@ -226,22 +227,44 @@ test("an invoice issued before the cutoff is held even when everything else is f
   assert.deepEqual(decision.reasons, ["invoice_issued_before_the_collections_cutoff"]);
 });
 
-test("an explicit opt-out holds that channel; a blank setting is not an opt-out", () => {
-  const optedOut = plan({ recipient: recipient({ smsOptedOut: true }) });
-  // Both halves held (sms by the opt-out, email by the domain) is nothing sent.
-  assert.equal(optedOut.state, "hold");
-  assert.ok(optedOut.heldChannels.some(h => h.channel === "sms" && h.reason === "contact_opted_out_of_sms"));
-  assert.ok(optedOut.reasons.includes("every_channel_is_held"));
-  // The default fixture has neither flag set and still sends the text.
+test("an explicit opt-out holds THAT channel and only that one; a blank setting is not an opt-out", () => {
+  // An opt-out is per channel, and since 2026-12-22 the email half is open, so
+  // opting out of texts no longer silences the whole message. The text is still
+  // held, with its own reason - that is the protection, and it is unchanged.
+  const noSms = plan({ recipient: recipient({ smsOptedOut: true }) });
+  assert.ok(noSms.heldChannels.some(h => h.channel === "sms" && h.reason === "contact_opted_out_of_sms"));
+  assert.deepEqual(noSms.sends.map(s => s.channel), ["email"], "the text is held, the email still goes");
+  assert.equal(noSms.state, "send");
+
+  // Opting out of email holds the other half, symmetrically.
+  const noEmail = plan({ recipient: recipient({ emailOptedOut: true }) });
+  assert.ok(noEmail.heldChannels.some(h => h.channel === "email" && h.reason === "contact_opted_out_of_email"));
+  assert.deepEqual(noEmail.sends.map(s => s.channel), ["sms"]);
+
+  // Opting out of BOTH is still nothing sent, and says so.
+  const neither = plan({ recipient: recipient({ smsOptedOut: true, emailOptedOut: true }) });
+  assert.equal(neither.state, "hold");
+  assert.deepEqual(neither.sends, []);
+  assert.ok(neither.reasons.includes("every_channel_is_held"));
+
+  // The default fixture has neither flag set and sends both halves.
   assert.equal(plan().state, "send");
 });
 
 test("a destination GoHighLevel does not hold is never invented", () => {
+  // A missing phone holds the text on its own reason. It no longer holds the
+  // whole message, because the email half has a destination of its own.
   const noPhone = plan({ recipient: recipient({ ghlPhone: null }) });
-  assert.equal(noPhone.state, "hold");
   assert.ok(noPhone.heldChannels.some(h => h.channel === "sms" && h.reason === "no_phone_on_the_ghl_contact"));
+  assert.deepEqual(noPhone.sends.map(s => s.channel), ["email"]);
   const blank = plan({ recipient: recipient({ ghlPhone: "   " }) });
-  assert.equal(blank.state, "hold");
+  assert.ok(blank.heldChannels.some(h => h.channel === "sms" && h.reason === "no_phone_on_the_ghl_contact"));
+  assert.deepEqual(blank.sends.map(s => s.channel), ["email"]);
+
+  // With no email destination either, nothing is invented and nothing is sent.
+  const neither = plan({ recipient: recipient({ ghlPhone: null, ghlEmail: null }) });
+  assert.equal(neither.state, "hold");
+  assert.deepEqual(neither.sends, []);
 });
 
 test("an email body that is not the text body is a hold, not a send", () => {
@@ -420,9 +443,13 @@ test("the ladder's senders are pinned, approved and carry no credential", () => 
   assert.ok(suffix.suffix.includes("STOP"));
 });
 
-test("the email sending domain is unverified, so email cannot be claimed to work", () => {
-  assert.equal(LADDER_EMAIL_SENDER.sendingDomainVerified, false);
-  assert.equal(ladderEmailSendingHold(), LADDER_EMAIL_DOMAIN_HOLD_REASON);
+test("the email sending domain is verified, so the email half no longer holds", () => {
+  // Verified by a person in the GoHighLevel UI on 2026-12-22, after the six DNS
+  // records were confirmed at both authoritative nameservers. This asserts the
+  // flag and the hold agree - NOT that mail arrives, which no test can know.
+  assert.equal(LADDER_EMAIL_SENDER.sendingDomainVerified, true);
+  assert.equal(ladderEmailSendingHold(), null);
+  assert.equal(LADDER_EMAIL_SENDER.address, "info@flexxlandscaping.com");
 });
 
 // ------------------------------------------------------- source guarantees

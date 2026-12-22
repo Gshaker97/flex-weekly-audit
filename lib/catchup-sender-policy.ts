@@ -7,21 +7,28 @@
  * only pins WHICH addresses those reviews are allowed to be about, so a typo or
  * a swapped sender cannot slip through unnoticed.
  *
- * THE EMAIL ADDRESS, AND HOW IT WAS ESTABLISHED. Read from GHL read-only on
- * 2026-11-24: the location record for Flexx Landscaping carries
- * `preston@flexxlandscaping.com` as both `location.email` and
- * `location.business.email`, and that is the only address GHL exposes for the
- * LOCATION itself. `/users/?locationId=` lists five staff addresses, but those
- * are logins, not the location's sending identity, so none of them is pinned.
+ * THE EMAIL ADDRESS. `info@flexxlandscaping.com`, the dedicated header set on
+ * the verified sending domain `lc.flexxlandscaping.com` (2026-12-22). It is
+ * kept identical to the ladder's pinned address so the two cannot drift apart
+ * about who the company is. The mailbox was confirmed active in the company's
+ * Google Workspace, not assumed, and no test email was sent to establish it.
+ * It replaces `preston@flexxlandscaping.com`, which was the location record's
+ * own address and the best available while no domain was verified.
  *
- * WHAT COULD NOT BE ESTABLISHED, AND MUST BE CHECKED BY A PERSON. The API
- * exposes no verified-sending-identity or dedicated-domain endpoint at all -
- * `/emails/verified-identities`, `/emails/dedicated-domains` and
- * `/locations/<id>/dedicated-domains` are all 404, and `/emails/builder`
- * returns templates with no from-address. So NOTHING here proves
- * flexxlandscaping.com is verified for sending. If it is not, these emails
- * either fail or land in spam. That is a deliverability question for the GHL
- * UI, deliberately left as a human check rather than guessed at here.
+ * THE SENDING DOMAIN IS VERIFIED, AND A PERSON ESTABLISHED THAT, NOT THE API.
+ * The API still exposes no verified-sending-identity or dedicated-domain
+ * endpoint - `/emails/verified-identities`, `/emails/dedicated-domains` and
+ * `/locations/<id>/dedicated-domains` are all still 404 - so this remains a
+ * human check written down, exactly as before. What changed is the answer: the
+ * domain's six DNS records were published and confirmed at both authoritative
+ * nameservers, and the GHL UI reports the domain verified and ready to send.
+ *
+ * THE FLAG BELOW IS RECORDED, NOT OBEYED. Nothing in the catch-up path branches
+ * on `sendingDomainVerified`; it is stamped onto the sender attestation and
+ * read by people afterwards. That is why the 2026-11-24 run attempted 16 emails
+ * while it was false, and why flipping it arms nothing by itself. A verified
+ * domain is permission to send, not proof of arrival: GHL warns a new sending
+ * domain needs two to four weeks of warm-up, and this one has no history.
  */
 import { LADDER_SMS_SENDER } from "./notification-ladder-sender-policy";
 
@@ -29,18 +36,18 @@ import { LADDER_SMS_SENDER } from "./notification-ladder-sender-policy";
 export const CATCHUP_SMS_SENDER = LADDER_SMS_SENDER;
 
 export const CATCHUP_EMAIL_SENDER = Object.freeze({
-  address: "preston@flexxlandscaping.com",
+  address: "info@flexxlandscaping.com",
   /** How this address was arrived at, not an assertion that it works. */
-  source: "ghl-location-record" as const,
-  observedOn: "2026-11-24" as const,
-  evidenceRef: "GET /locations/<id>: location.email and location.business.email",
+  source: "ghl-dedicated-domain-header" as const,
+  observedOn: "2026-12-22" as const,
+  evidenceRef: "GHL Email Services > Dedicated Domain lc.flexxlandscaping.com: verified, dedicated header info@flexxlandscaping.com",
   /**
-   * FALSE, and only a person can change it. No API endpoint reports whether the
-   * sending domain is verified, so this stays false until somebody confirms it
-   * in the GHL UI. A sender review built while this is false should be treated
-   * as unproven for deliverability.
+   * TRUE since 2026-12-22, and only a person can change it. No API endpoint
+   * reports whether the sending domain is verified, so this tracks what
+   * somebody confirmed in the GHL UI. It is recorded on the attestation, never
+   * branched on, so it describes the send rather than gating it.
    */
-  sendingDomainVerified: false as const,
+  sendingDomainVerified: true as const,
 });
 
 /**

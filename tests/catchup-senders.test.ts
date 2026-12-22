@@ -44,12 +44,12 @@ test("an approved manifest assembles both reviewed senders", () => {
   assert.equal(a.senders?.email.review.evidenceRef, `catchup-manifest:${hash}`);
 });
 
-test("THE UNVERIFIED EMAIL DOMAIN IS REPORTED, NOT HIDDEN AND NOT ENFORCED", () => {
+test("THE EMAIL DOMAIN STATE IS REPORTED, NOT HIDDEN AND NOT ENFORCED", () => {
   const { approval } = approvalWith();
   const a = assembleCatchupSenders(approval, SCOPE);
   assert.equal(a.emailSendingDomainVerified, CATCHUP_EMAIL_SENDER.sendingDomainVerified);
-  assert.equal(a.emailSendingDomainVerified, false, "nothing has proven the domain yet");
-  assert.equal(a.state, "assembled", "and that does not block assembly - it is a deliverability fact");
+  assert.equal(a.emailSendingDomainVerified, true, "a person verified the domain on 2026-12-22");
+  assert.equal(a.state, "assembled", "and the flag never drove assembly either way - it is a deliverability fact");
 });
 
 test("A MANIFEST NAMING A DIFFERENT SENDER IS REFUSED", () => {
