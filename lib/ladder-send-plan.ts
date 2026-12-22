@@ -111,7 +111,8 @@ export type LadderSendInvoice = Readonly<{
 export type LadderPlannedMessage = Readonly<{
   contactId: string;
   body: string;
-  email: Readonly<{ subject: string; body: string }>;
+  /** Null on a text-only rung. Day 30 is the only one. */
+  email: Readonly<{ subject: string; body: string }> | null;
   channels: readonly ("sms" | "email")[];
 }>;
 
@@ -214,7 +215,11 @@ export function planLadderSend(input: Readonly<{
   if (!ladderEmailMatchesText(planned.email ?? null, planned.body)) {
     return hold("email_body_is_not_the_text_body");
   }
-  if (!text(planned.email.subject)) return hold("email_subject_missing");
+  // Only a rung that actually delivers an email needs a subject. Day 30 is text
+  // only, so demanding one there would hold a rung for lacking something the
+  // written policy never asked it to have.
+  const policyWantsEmail = ladderCustomerChannels(invoice.dayPastDue).includes("email");
+  if (policyWantsEmail && !text(planned.email?.subject)) return hold("email_subject_missing");
 
   // The channels come from the delivery policy, not from the caller, so a rung
   // cannot be talked into delivering something it does not deliver.
@@ -279,7 +284,7 @@ export function planLadderSend(input: Readonly<{
     clientName: recipient.clientName,
     contactId: recipient.contactId,
     body: planned.body,
-    subject: planned.email.subject,
+    subject: planned.email?.subject ?? "",
     covers: Object.freeze([invoice.invoiceNumber]),
     sends: Object.freeze(sends),
   });

@@ -29,19 +29,43 @@ test("a homeowner rung plans ONE message on two channels, same words", () => {
   if (action.kind !== "send_message") return;
   assert.deepEqual([...action.channels], ["sms", "email"]);
   assert.equal(action.body, OWNER_DAY10_SMS_BODY);
-  assert.equal(action.email.body, action.body, "the email must carry the text's exact words");
-  assert.equal(action.email.subject, "Invoice #7226 is 10 days past due");
+  assert.equal(action.email?.body, action.body, "the email must carry the text's exact words");
+  assert.equal(action.email?.subject, "Invoice #7226 is 10 days past due");
   assert.equal(action.contactId, "contact-1");
 });
 
-test("every homeowner rung does it, not just day 10", () => {
-  for (const day of [10, 20, 25, 30]) {
+test("every PAIRED homeowner rung does it: 10, 15, 20 and 25", () => {
+  for (const day of [10, 15, 20, 25]) {
     const action = planLadderStep(step({ dayPastDue: day }));
     assert.equal(action.kind, "send_message", `day ${day}`);
     if (action.kind !== "send_message") continue;
     assert.deepEqual([...action.channels], ["sms", "email"], `day ${day}`);
-    assert.equal(action.email.body, action.body, `day ${day} words must match`);
-    assert.equal(action.email.subject, `Invoice #7226 is ${day} days past due`, `day ${day}`);
+    assert.equal(action.email?.body, action.body, `day ${day} words must match`);
+    assert.equal(action.email?.subject, `Invoice #7226 is ${day} days past due`, `day ${day}`);
+  }
+});
+
+// -------------------------------------------------------------------------
+// Day 30 is a TEXT, not a pair. The printed maintenance protocol lists days
+// 10, 15, 20 and 25 as "text and email" and day 30 as a text with no email
+// beside it. Until 2026-12-22 day 30 sent both, which was the one place the
+// ladder spoke more often than the written policy allows.
+// -------------------------------------------------------------------------
+test("day 30 is a TEXT ONLY rung, and carries no email at all", () => {
+  const action = planLadderStep(step({ dayPastDue: 30 }));
+  assert.equal(action.kind, "send_message", "day 30 still sends");
+  if (action.kind !== "send_message") return;
+  assert.deepEqual([...action.channels], ["sms"], "the protocol gives day 30 no email");
+  assert.equal(action.email, null, "no email is built, so none can be sent");
+  assert.ok(action.body.length > 0, "the text itself is unchanged");
+});
+
+test("text-only is day 30 ALONE - no other rung quietly loses its email", () => {
+  for (const day of [10, 15, 20, 25]) {
+    const action = planLadderStep(step({ dayPastDue: day }));
+    if (action.kind !== "send_message") continue;
+    assert.ok(action.channels.includes("email"), `day ${day} must still send an email`);
+    assert.ok(action.email, `day ${day} must still build its email`);
   }
 });
 
@@ -70,7 +94,7 @@ test("day 15 plans a whole pair, and a held day 15 still sends neither half", ()
   assert.equal(sending.kind, "send_message", "day 15 no longer waits on a policy citation");
   if (sending.kind === "send_message") {
     assert.deepEqual([...sending.channels], ["sms", "email"]);
-    assert.equal(sending.email.body, sending.body, "one message, not two different ones");
+    assert.equal(sending.email?.body, sending.body, "one message, not two different ones");
     assert.ok(!/has been applied/.test(sending.body), "no fee claim without Jobber's proof");
     assert.equal(sending.assertedCopy, false);
   }

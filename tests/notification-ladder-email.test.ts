@@ -6,15 +6,32 @@ import {
 import {
   LADDER_CUSTOMER_MESSAGE_DAYS, LADDER_CUSTOMER_SMS_DAYS, LADDER_INTERNAL_TASK_DAYS,
   ladderCustomerChannels, ladderDelivery, ladderMilestoneIsCustomerMessage,
+  ladderRungSendsEmail, LADDER_TEXT_ONLY_DAYS,
 } from "../lib/notification-ladder-sender-policy";
 
-test("every homeowner rung delivers on BOTH channels", () => {
+test("every homeowner rung is a customer message; 10/15/20/25 are BOTH channels", () => {
   for (const day of [10, 15, 20, 25, 30]) {
     assert.equal(ladderDelivery(day), "customer_message", `day ${day}`);
     assert.equal(ladderMilestoneIsCustomerMessage(day), true, `day ${day}`);
+  }
+  for (const day of [10, 15, 20, 25]) {
     assert.deepEqual([...ladderCustomerChannels(day)], ["sms", "email"], `day ${day}`);
   }
   assert.deepEqual([...LADDER_CUSTOMER_MESSAGE_DAYS], [10, 15, 20, 25, 30]);
+});
+
+// Day 30 is a text, not a pair: the printed maintenance protocol lists it with
+// no email beside it. Before 2026-12-22 this rung sent both, which was the one
+// place the ladder spoke more often than the written policy allows.
+test("day 30 delivers by TEXT ONLY, and is the only rung that does", () => {
+  assert.deepEqual([...ladderCustomerChannels(30)], ["sms"]);
+  assert.equal(ladderRungSendsEmail(30), false);
+  assert.deepEqual([...LADDER_TEXT_ONLY_DAYS], [30]);
+  for (const day of [10, 15, 20, 25]) {
+    assert.equal(ladderRungSendsEmail(day), true, `day ${day} must keep its email`);
+  }
+  // An internal rung sends nothing at all, so it is not "text only" either.
+  for (const day of [21, 35]) assert.equal(ladderRungSendsEmail(day), false, `day ${day}`);
 });
 
 test("an internal rung still messages nobody", () => {

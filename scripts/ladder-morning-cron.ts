@@ -230,7 +230,9 @@ async function main() {
     if (action.kind === "send_message") {
       console.log(`${TAG} TEXT+EMAIL ${label} claims=[${action.claims.join(",")}]`
         + ` chars=${action.body.length} channels=[${action.channels.join(",")}]`
-        + ` subject="${action.email.subject}" sameWords=${action.email.body === action.body}`);
+        + (action.email
+          ? ` subject="${action.email.subject}" sameWords=${action.email.body === action.body}`
+          : ` TEXT ONLY (the written policy gives this rung no email)`));
     } else if (action.kind === "create_task") {
       console.log(`${TAG} TASK     ${label} ${action.taskKind}`);
     } else if (action.kind === "hold") {
@@ -320,9 +322,16 @@ async function main() {
 
   // Both halves of every pair, or neither. A planned message that somehow
   // declares one channel is the same class of contradiction as the above.
-  const halfPairs = plan.actions.filter(action =>
-    action.kind === "send_message" &&
-    (action.channels.length !== 2 || action.email.body !== action.body));
+  // A rung that declares an email must carry one, with the same words. A rung
+  // the policy delivers by text only (day 30) is not half a pair - it is a
+  // whole rung, so it is only a contradiction if it carries an email anyway.
+  const halfPairs = plan.actions.filter(action => {
+    if (action.kind !== "send_message") return false;
+    const declaresEmail = action.channels.includes("email");
+    if (!action.channels.includes("sms")) return true;
+    if (declaresEmail) return !action.email || action.email.body !== action.body;
+    return action.email !== null;
+  });
   if (halfPairs.length) {
     console.log(`${TAG} REFUSING TO REPORT A CLEAN RUN: ${halfPairs.length} planned message(s) ` +
       `are not one text and one email with the same words. Must be looked at.`);
