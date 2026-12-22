@@ -277,7 +277,7 @@ test("a day's plan accounts for every step handed to it", () => {
   assert.equal(plan.actions.length, 6);
   // One "send" is one customer message, delivered as a text AND an email, so
   // the text and email counts equal the send count rather than doubling it.
-  assert.deepEqual(plan.summary, { sends: 3, texts: 3, emails: 3, tasks: 1, holds: 1, notDue: 1 });
+  assert.deepEqual(plan.summary, { sends: 3, texts: 3, emails: 3, tasks: 1, companionTasks: 1, holds: 1, notDue: 1 });
   // The counts must sum: a step cannot fall out of the plan unnoticed.
   const { sends, tasks, holds, notDue } = plan.summary;
   assert.equal(sends + tasks + holds + notDue, plan.actions.length);
@@ -295,6 +295,55 @@ test("an empty or unusable list plans nothing rather than failing", () => {
   for (const bad of [[], null, undefined, "steps"]) {
     const plan = planLadderDay(bad as never, TODAY);
     assert.equal(plan.actions.length, 0);
-    assert.deepEqual(plan.summary, { sends: 0, texts: 0, emails: 0, tasks: 0, holds: 0, notDue: 0 });
+    assert.deepEqual(plan.summary, { sends: 0, texts: 0, emails: 0, tasks: 0, companionTasks: 0, holds: 0, notDue: 0 });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Day 15 also asks the office to add the 3% late fee.
+// The printed maintenance protocol pairs the day 15 customer message with
+// "OFFICE ADMIN WILL RECEIVE A TEXT AND EMAIL TO ADD LATE FEE". Nothing did it,
+// which is why 94 invoices crossed day 15 without gaining a fee.
+// ---------------------------------------------------------------------------
+test("day 15 maintenance raises an office task ALONGSIDE the customer message", () => {
+  const assignee = { userId: "angieUser123", displayName: "Angie", approvalRef: "owner-approved-test" };
+  const rung = step({ dayPastDue: 15, category: "maintenance", assignee });
+  const plan = planLadderDay([rung], rung.today);
+  const action = plan.actions[0];
+
+  assert.equal(action.kind, "send_message", "the customer still gets their message");
+  if (action.kind !== "send_message") return;
+  assert.equal(action.companionTaskKind, "day15-late-fee");
+  assert.ok(action.companionTask, "the office task is built");
+  assert.equal(action.companionTask?.kind, "day15-late-fee");
+  assert.equal(action.companionTask?.assignee.userId, "angieUser123");
+  assert.equal(action.companionTask?.invoiceNumber, rung.invoiceNumber);
+  assert.deepEqual(action.companionTaskHeldReasons, []);
+  assert.equal(plan.summary.companionTasks, 1);
+});
+
+test("no other rung raises an office task, and irrigation day 15 never does", () => {
+  const assignee = { userId: "angieUser123", displayName: "Angie", approvalRef: "owner-approved-test" };
+  for (const day of [10, 20, 25, 30]) {
+    const rung = step({ dayPastDue: day, category: "maintenance", assignee });
+    const action = planLadderDay([rung], rung.today).actions[0];
+    if (action.kind !== "send_message") continue;
+    assert.equal(action.companionTask, null, `day ${day} must not raise an office task`);
+    assert.equal(action.companionTaskKind, null);
+  }
+  // Irrigation has a day 15 rung, but the written policy gives it no late fee.
+  const irrigationRung = step({ dayPastDue: 15, category: "irrigation", assignee });
+  const irrigation = planLadderDay([irrigationRung], irrigationRung.today).actions[0];
+  if (irrigation.kind === "send_message") {
+    assert.equal(irrigation.companionTask, null, "irrigation day 15 must not ask for a fee");
+  }
+});
+
+test("without an assignee the customer message STILL goes and the task is reported, not silently dropped", () => {
+  const rung = step({ dayPastDue: 15, category: "maintenance", assignee: null });
+  const action = planLadderDay([rung], rung.today).actions[0];
+  assert.equal(action.kind, "send_message", "an internal gap must never silence the customer rung");
+  if (action.kind !== "send_message") return;
+  assert.equal(action.companionTask, null);
+  assert.deepEqual(action.companionTaskHeldReasons, ["no_assignee"]);
 });
