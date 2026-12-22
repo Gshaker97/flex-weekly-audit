@@ -262,7 +262,14 @@ export function parseGhlAcceptance(construction: GhlConstructionResult, response
     item = record(response.body);
     if (!built) reasons.push("unrecognized_construction");
     if (response.version !== GHL_NOTIFICATION_CONTRACT.version) reasons.push("unsupported_acceptance_version");
-    if (response.statusCode !== 200 && !(response.statusCode === 201 && built?.binding.channel === "sms"))
+    // 201 is accepted on BOTH channels (2026-12-22). The provider documents this endpoint's success
+    // only as "Created the message", with no numeric code, and it is ONE endpoint serving both types.
+    // The earlier email-must-be-200 rule was therefore an assumption, never an observation: no email
+    // has ever been accepted here, so there was nothing to observe. Holding an accepted 201 email as
+    // `unknown` loses a message that really did send, and by design nothing retries it. Every other
+    // acceptance check is unchanged -- ids, identity match and the undocumented-field guards all stand,
+    // so a 201 still cannot wash away a bad body.
+    if (response.statusCode !== 200 && response.statusCode !== 201)
       reasons.push(response.statusCode === 429 ? "rate_limited_no_retry" : "http_outcome_unknown_no_retry");
     if (!item || !identifier(item.messageId) || !identifier(item.conversationId)) reasons.push("acceptance_ids_missing_or_malformed");
     if (item) {
