@@ -54,6 +54,34 @@ import { createLadderTransport, LADDER_TRANSPORT_MODE } from "../lib/ladder-tran
 import { createPrismaNotificationLedger } from "../lib/notification-ledger";
 import { GHL_NOTIFICATION_CONTRACT, parseGhlRecipient } from "../lib/notification-ghl-contract";
 import { isOwing } from "../lib/invoice-settlement";
+import { ladderInternalCompanion } from "../lib/invoice-reminder-clock";
+import { internalTaskDay, type InternalTaskRequest } from "../lib/notification-internal-task";
+import { bootstrapInternalTaskRuntime } from "../lib/notification-internal-task-runtime";
+
+/**
+ * THE DAY 15 OFFICE TASK.
+ *
+ * The printed maintenance protocol pairs the day 15 customer text and email with
+ * "OFFICE ADMIN WILL RECEIVE A TEXT AND EMAIL TO ADD LATE FEE". Nothing ever did
+ * it, which is why 94 invoices crossed day 15 without gaining a 3% charge and
+ * why the day 15 wording has to warn a fee "may apply" rather than state one.
+ *
+ * OFF UNLESS THIS SAYS "live". Absent or anything else, the run reports what it
+ * WOULD have raised and contacts nobody. A task lands in a real colleague's list
+ * and carries no idempotency key, so it is not something a deploy should switch
+ * on by itself.
+ */
+const INTERNAL_TASK_MODE_VARIABLE = "FLEXX_LADDER_INTERNAL_TASK_MODE" as const;
+
+/** Angie's GoHighLevel user id is an account identifier, so it is never in git. */
+function internalAssignee() {
+  const userId = process.env.FLEXX_LADDER_INTERNAL_ASSIGNEE_ID;
+  const name = process.env.FLEXX_LADDER_INTERNAL_ASSIGNEE_NAME;
+  const approvalRef = process.env.FLEXX_LADDER_INTERNAL_ASSIGNEE_APPROVAL_REF;
+  return userId?.trim() && name?.trim() && approvalRef?.trim()
+    ? { userId: userId.trim(), displayName: name.trim(), approvalRef: approvalRef.trim() }
+    : null;
+}
 
 const TAG = "[ladder-send]";
 const ACCOUNT_ID = "flexx";
@@ -198,6 +226,11 @@ async function main(): Promise<void> {
   // Day 15 no longer waits on a written-policy citation: it sends like every
   // other rung, and its words are chosen by what Jobber shows on the invoice.
 
+  // Read once, used both for the planner's internal rungs and for the day 15
+  // office task below. Absent, every internal step simply holds.
+  const assignee = internalAssignee();
+  console.log(`${TAG} internal assignee: ${assignee ? "configured" : "ABSENT (no office task can be raised)"}`);
+
   const steps: LadderStepInput[] = [];
   const stepRows: typeof cached = [];
   const skipped: string[] = [];
@@ -226,7 +259,7 @@ async function main(): Promise<void> {
       invoiceIssuedOn: row.sourceIssuedDate,
       jobberClientId: cachedRow.customer?.jobberClientId ?? "",
       homeownerContactId: destinations.get(row.jobberInvoiceId)?.contactId ?? null,
-      assignee: null, holds: [], alreadySent: false,
+      assignee: assignee, holds: [], alreadySent: false,
       suspensionEvidence: null,
     });
     stepRows.push(cachedRow);
@@ -449,6 +482,79 @@ async function main(): Promise<void> {
   console.log(`${TAG} texts attempted: ${report.summary.sent + report.summary.incomplete} `
     + `(sent=${report.summary.sent} incomplete=${report.summary.incomplete} `
     + `refused=${report.summary.refused} not attempted=${report.summary.notAttempted})`);
+
+  // ---- day 15: ask the office to add the 3% fee ----------------------------
+  // Only for a rung whose customer message ACTUALLY went out. The message is
+  // deduplicated by the ledger, so tying the task to it means one task per
+  // invoice per day 15 even if this run is repeated. A task has no idempotency
+  // key, so that tie is the whole protection: do not loosen it to "planned".
+  const taskMode = process.env[INTERNAL_TASK_MODE_VARIABLE];
+  const sentNumbers = new Set(report.rows
+    .filter(row => row.outcomes.some(outcome => outcome.state === "sent"))
+    .map(row => row.invoiceNumber));
+  const officeTasks = steps
+    .filter(step => sentNumbers.has(step.invoiceNumber)
+      && ladderInternalCompanion(step.category, step.dayPastDue) !== null);
+
+  if (officeTasks.length || taskMode === "live") {
+    console.log(`\n${TAG} ===== day 15: add the 3% late fee (office) =====`);
+  }
+  if (!officeTasks.length) {
+    if (taskMode === "live") console.log(`${TAG} nothing reached day 15 with a delivered message today`);
+  } else if (!assignee) {
+    for (const step of officeTasks) {
+      console.log(`${TAG} #${step.invoiceNumber} WOULD ask the office to add the fee - HELD: no assignee configured`);
+    }
+    console.log(`${TAG} set FLEXX_LADDER_INTERNAL_ASSIGNEE_ID / _NAME / _APPROVAL_REF to enable`);
+  } else if (taskMode !== "live") {
+    for (const step of officeTasks) {
+      console.log(`${TAG} #${step.invoiceNumber} WOULD ask ${assignee.displayName} to add the 3% fee `
+        + `(report only; set ${INTERNAL_TASK_MODE_VARIABLE}=live to actually raise it)`);
+    }
+  } else {
+    const locationId = process.env.GHL_LOCATION_ID ?? "";
+    let runtime;
+    try {
+      runtime = bootstrapInternalTaskRuntime({
+        locationId, action: "one-attempt", service: "recurring-cron",
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+    } catch (err: any) {
+      console.log(`${TAG} office tasks HELD: runtime refused to start (${err?.message ?? err})`);
+      runtime = null;
+    }
+    for (const step of officeTasks) {
+      if (!runtime) break;
+      const contactId = step.homeownerContactId;
+      if (!contactId) {
+        console.log(`${TAG} #${step.invoiceNumber} HELD: no contact to hang the task on`);
+        continue;
+      }
+      if (internalTaskDay("day15-late-fee") !== step.dayPastDue) {
+        console.log(`${TAG} #${step.invoiceNumber} HELD: companion day mismatch`);
+        continue;
+      }
+      const request: InternalTaskRequest = {
+        kind: "day15-late-fee", assignee, contactId,
+        invoiceNumber: step.invoiceNumber, invoiceId: step.invoiceId,
+        dueOn: step.scheduledOn, balanceMinor: step.balanceMinor, currency: step.currency,
+      };
+      let outcome;
+      try {
+        outcome = await runtime.create(request);
+      } catch (err: any) {
+        console.log(`${TAG} #${step.invoiceNumber} office task FAILED: ${err?.message ?? err} - NOT retried`);
+        continue;
+      }
+      console.log(`${TAG} #${step.invoiceNumber} office task ${outcome.state}`
+        + (outcome.taskId ? ` id=${outcome.taskId}` : "")
+        + (outcome.reasons.length ? ` [${outcome.reasons.join("; ")}]` : ""));
+      if (outcome.state === "attempted_unconfirmed") {
+        console.log(`${TAG}   ^ a POST went out and could not be confirmed. A PERSON MUST CHECK `
+          + `Angie's task list for #${step.invoiceNumber} before this is run again.`);
+      }
+    }
+  }
 }
 
 main()

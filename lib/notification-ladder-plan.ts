@@ -36,7 +36,7 @@
  * `holds` and `alreadySent`. This file never second-guesses them and never
  * clears them.
  */
-import { ladderMilestone, type InvoiceReminderCategory } from "./invoice-reminder-clock";
+import { ladderInternalCompanion, ladderMilestone, type InvoiceReminderCategory } from "./invoice-reminder-clock";
 import { ORIGINAL_DAY10_SMS_BODY } from "./notification-copy-policy";
 import { chooseLadderBody, type AssertedCopyHold } from "./ladder-owner-copy";
 import { type Day15FeeEvidence } from "./notification-day15-pilot";
@@ -118,6 +118,23 @@ export type LadderAction =
       /** Always ["sms", "email"]. Read from the delivery policy, not inlined. */
       channels: readonly ("sms" | "email")[];
       email: LadderEmail;
+      /**
+       * The office task this rung also raises, or null. Day 15 is the only rung
+       * with one: the protocol pairs its customer message with an instruction to
+       * the office to add the 3% late fee.
+       *
+       * IT RIDES WITH THE SEND, ON PURPOSE. A task carries no idempotency key,
+       * so a replay is a second task in a colleague's list. Attaching it to the
+       * send - which the ledger already deduplicates - means it is raised once,
+       * on the day the rung actually goes out. The cost is real and is stated
+       * here rather than hidden: if the day 15 message holds, no fee task is
+       * raised either, so an invoice whose customer could not be messaged will
+       * not prompt anyone to add its fee.
+       */
+      companionTask: InternalTaskRequest | null;
+      companionTaskKind: InternalTaskKind | null;
+      /** Why a companion was expected but could not be built. */
+      companionTaskHeldReasons: readonly string[];
     }>
   | Readonly<{ kind: "create_task"; dayPastDue: number; taskKind: InternalTaskKind; request: InternalTaskRequest }>;
 
@@ -229,18 +246,44 @@ export function planLadderStep(step: LadderStepInput): LadderAction {
   const channels = ladderCustomerChannels(day);
   if (channels.length !== 2) return hold(day, ["rung_does_not_declare_both_channels"]);
 
+  // The office companion, for the one rung that has one. A companion that
+  // cannot be built NEVER blocks the customer message: the words the homeowner
+  // receives have already passed every check above, and withholding them
+  // because a colleague's task could not be addressed would punish the customer
+  // for an internal configuration gap. The failure is reported instead.
+  const companionKind = ladderInternalCompanion(step.category, day);
+  let companionTask: InternalTaskRequest | null = null;
+  const companionHolds: string[] = [];
+  if (companionKind) {
+    if (internalTaskDay(companionKind) !== day) companionHolds.push("companion_task_day_mismatch");
+    else if (!step.assignee) companionHolds.push("no_assignee");
+    else {
+      const request: InternalTaskRequest = {
+        kind: companionKind, assignee: step.assignee,
+        contactId: step.homeownerContactId as string,
+        invoiceNumber: step.invoiceNumber, invoiceId: step.invoiceId,
+        dueOn: step.scheduledOn, balanceMinor: step.balanceMinor, currency: step.currency,
+      };
+      const built = constructInternalTask(request);
+      if (built.state === "constructed_disabled") companionTask = Object.freeze(request);
+      else companionHolds.push(...built.reasons);
+    }
+  }
+
   return Object.freeze({
     kind: "send_message", dayPastDue: day, contactId: step.homeownerContactId as string,
     body: copy.body, claims: Object.freeze(ladderCopyClaims(copy.body)),
     assertedCopy: copy.asserted, assertedCopyHeldReason: copy.heldReason,
     channels, email,
+    companionTask, companionTaskKind: companionTask ? companionKind : null,
+    companionTaskHeldReasons: Object.freeze([...new Set(companionHolds)].sort()),
   });
 }
 
 export type LadderDayPlan = Readonly<{
   today: string;
   actions: readonly LadderAction[];
-  summary: Readonly<{ sends: number; tasks: number; holds: number; notDue: number }>;
+  summary: Readonly<{ sends: number; tasks: number; companionTasks: number; holds: number; notDue: number }>;
   /** Every distinct hold reason across the day, for the morning report. */
   holdReasons: readonly string[];
 }>;
@@ -263,6 +306,7 @@ export function planLadderDay(steps: readonly LadderStepInput[], today: string):
       texts: actions.filter(a => a.kind === "send_message").length,
       emails: actions.filter(a => a.kind === "send_message").length,
       tasks: actions.filter(a => a.kind === "create_task").length,
+      companionTasks: actions.filter(a => a.kind === "send_message" && a.companionTask !== null).length,
       holds: actions.filter(a => a.kind === "hold").length,
       notDue: actions.filter(a => a.kind === "not_due").length,
     }),

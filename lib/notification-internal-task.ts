@@ -2,8 +2,18 @@
  * The ladder's two INTERNAL steps: a task for a named member of staff, not a
  * message to a customer.
  *
+ *   day 15  add the 3% late fee to the past-due invoice
  *   day 21  call the customer about the past-due invoice
  *   day 35  take the invoice to collections
+ *
+ * WHY DAY 15 EXISTS (added 2026-12-22 on the owner's instruction).
+ * The printed protocol's maintenance ladder says that at day 15 "OFFICE ADMIN
+ * WILL RECEIVE A TEXT AND EMAIL TO ADD LATE FEE". Nothing did. Jobber adds no
+ * fee by itself: 94 invoices crossed day 15 and not one gained a 3% charge, and
+ * the day 15 copy has to warn that a fee "may apply" instead of stating one,
+ * because asserting a fee Jobber cannot show would be a false claim. The gap was
+ * never the wording - it was that no one was ever asked to add the fee. This
+ * task asks. It does not add the fee, calculate a balance, or touch Jobber.
  *
  * ANGIE HAS THIS ROLE. The written policy says "Sarah calls at 21 days" and the
  * existing Fixed Automation workflow still labels its four Day 21 steps
@@ -68,7 +78,7 @@ export const INTERNAL_TASK_CONTRACT = Object.freeze({
   maximumAttempts: 1,
 } as const);
 
-export type InternalTaskKind = "day21-call" | "day35-collections";
+export type InternalTaskKind = "day15-late-fee" | "day21-call" | "day35-collections";
 
 /**
  * The staff member a task is assigned to. The id is a GoHighLevel user id and
@@ -134,6 +144,18 @@ const money = (minor: number, currency: string) =>
  */
 const TASKS: Readonly<Record<InternalTaskKind, Readonly<{ day: number; title: string; lines: readonly string[] }>>> =
   Object.freeze({
+    "day15-late-fee": Object.freeze({
+      day: 15,
+      title: "Add the 3% late fee to past-due invoice",
+      lines: Object.freeze([
+        "Day 15 of the past-due ladder: the policy applies a 3% late fee.",
+        "The customer has been texted and emailed at day 15. The invoice is still unpaid.",
+        "Please add the fee in Jobber if the policy applies to this invoice.",
+        "The system has NOT added it and cannot: this is yours to apply or to decline.",
+        "Until the fee is on the invoice in Jobber, later reminders only warn that a",
+        "fee may apply - they will not state that one was charged.",
+      ]),
+    }),
     "day21-call": Object.freeze({
       day: 21,
       title: "Call about past-due invoice",

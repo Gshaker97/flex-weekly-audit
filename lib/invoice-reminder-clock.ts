@@ -101,6 +101,38 @@ export function ladderMilestone(category: InvoiceReminderCategory, dayPastDue: n
   return step ? { ...step, requiredFacts: [...step.requiredFacts] } : null;
 }
 
+/**
+ * A homeowner rung that ALSO raises a task for the office, or null.
+ *
+ * Day 15 is the only one. The printed maintenance protocol pairs the day 15
+ * customer text and email with "OFFICE ADMIN WILL RECEIVE A TEXT AND EMAIL TO
+ * ADD LATE FEE", so the rung has two audiences, not one. Every other rung has a
+ * single audience and returns null here.
+ *
+ * WHY THIS IS NOT A SECOND ENTRY IN `milestones`. `ladderMilestone` answers
+ * "what is day N of this ladder" with one step, and every caller is written
+ * against that. Two day 15 rows would make that answer depend on array order,
+ * which is exactly the kind of silent ambiguity this file exists to prevent.
+ * The companion is therefore asked for by name.
+ *
+ * IRRIGATION IS DELIBERATELY EXCLUDED. The protocol's irrigation section lists
+ * days 10 and 15 and the day 21 call, and says nothing about a late fee at any
+ * day. Angie has also said there is no clean split between irrigation and
+ * maintenance customers and that many are both, so the classification this
+ * reads is not yet settled. Returning null for irrigation means the office is
+ * never asked to charge a fee the written policy does not give for that
+ * service. Widening it is one line, once someone decides that is the policy.
+ */
+export function ladderInternalCompanion(
+  category: InvoiceReminderCategory, dayPastDue: number
+): "day15-late-fee" | null {
+  if (!Object.hasOwn(milestones, category) || !Number.isSafeInteger(dayPastDue)) return null;
+  if (category !== "maintenance" || dayPastDue !== 15) return null;
+  const step = ladderMilestone(category, dayPastDue);
+  // Only ever a companion TO a homeowner rung that really exists.
+  return step && step.audience === "homeowner" ? "day15-late-fee" : null;
+}
+
 /** Pure planning only: not send eligibility, enrollment, a fee, or suspension.
  * Old steps require reconciliation, never automatic catch-up. Recipients,
  * balances, opt-outs, deduplication, fact evidence and approval are separate.
