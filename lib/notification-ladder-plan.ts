@@ -117,7 +117,13 @@ export type LadderAction =
       assertedCopyHeldReason: AssertedCopyHold | null;
       /** Always ["sms", "email"]. Read from the delivery policy, not inlined. */
       channels: readonly ("sms" | "email")[];
-      email: LadderEmail;
+      /**
+       * The email half, or null on a rung the policy delivers by text only.
+       * Day 30 is the only such rung: the protocol lists it as a text with no
+       * email beside it. Null here means "this rung has no email", never
+       * "the email failed" - a failure is a hold, as it always was.
+       */
+      email: LadderEmail | null;
       /**
        * The office task this rung also raises, or null. Day 15 is the only rung
        * with one: the protocol pairs its customer message with an instruction to
@@ -236,15 +242,23 @@ export function planLadderStep(step: LadderStepInput): LadderAction {
   // pinned string that has drifted becomes silence and a reason, never a send.
   if (!copy.valid) return hold(day, ["pinned_copy_failed_its_own_validator"]);
 
-  // The email is built from the body that just passed its validator, so the
-  // pair is one message. A subject that cannot be formed is a hold, never a
-  // text sent on its own: half a pair is not what the owner approved.
-  const email = ladderEmail({ body: copy.body, invoiceNumber: step.invoiceNumber, dayPastDue: day });
-  if (!email) return hold(day, ["email_subject_unavailable"]);
-  if (!ladderEmailMatchesText(email, copy.body)) return hold(day, ["email_body_differs_from_text"]);
-
+  // What this rung actually delivers on comes from the delivery policy, never
+  // from a count assumed here. Day 30 is text only, because the written policy
+  // lists it as a text with no email beside it.
   const channels = ladderCustomerChannels(day);
-  if (channels.length !== 2) return hold(day, ["rung_does_not_declare_both_channels"]);
+  if (!channels.length) return hold(day, ["rung_declares_no_channels"]);
+  if (!channels.includes("sms")) return hold(day, ["rung_does_not_declare_a_text"]);
+
+  // Where the rung DOES carry an email, it is built from the body that just
+  // passed its validator, so the pair is one message. A subject that cannot be
+  // formed is a hold, never a text sent on its own: half a pair is not what the
+  // owner approved. Where the rung carries no email, there is no pair to break.
+  let email: LadderEmail | null = null;
+  if (channels.includes("email")) {
+    email = ladderEmail({ body: copy.body, invoiceNumber: step.invoiceNumber, dayPastDue: day });
+    if (!email) return hold(day, ["email_subject_unavailable"]);
+    if (!ladderEmailMatchesText(email, copy.body)) return hold(day, ["email_body_differs_from_text"]);
+  }
 
   // The office companion, for the one rung that has one. A companion that
   // cannot be built NEVER blocks the customer message: the words the homeowner

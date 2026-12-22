@@ -120,7 +120,28 @@ export function ladderMilestoneIsCustomerMessage(dayPastDue: number): boolean {
  * caller cannot deliver one half of a pair by accident.
  */
 export function ladderCustomerChannels(dayPastDue: number): readonly ("sms" | "email")[] {
-  return ladderMilestoneIsCustomerMessage(dayPastDue) ? LADDER_CUSTOMER_CHANNELS : EMPTY_CHANNELS;
+  if (!ladderMilestoneIsCustomerMessage(dayPastDue)) return EMPTY_CHANNELS;
+  return LADDER_TEXT_ONLY_DAYS.includes(dayPastDue) ? LADDER_TEXT_ONLY_CHANNELS : LADDER_CUSTOMER_CHANNELS;
+}
+
+/**
+ * Rungs the written policy delivers by TEXT ONLY.
+ *
+ * Day 30 is the only one. The printed maintenance protocol lists days 10, 15,
+ * 20 and 25 as "text and email" and day 30 as a text, with no email beside it.
+ * Until 2026-12-22 every customer rung here was both channels, so day 30 sent
+ * an email the protocol does not ask for - the one place the ladder spoke more
+ * often than the policy allows. Days 10, 15, 20 and 25 are unchanged.
+ *
+ * This is a DELIVERY fact, not a copy fact: the day 30 wording is unchanged and
+ * is still re-checked by its own validator before it goes.
+ */
+export const LADDER_TEXT_ONLY_DAYS: readonly number[] = Object.freeze([30]);
+const LADDER_TEXT_ONLY_CHANNELS: readonly ("sms" | "email")[] = Object.freeze(["sms"]);
+
+/** True when this rung delivers an email at all. */
+export function ladderRungSendsEmail(dayPastDue: number): boolean {
+  return ladderCustomerChannels(dayPastDue).includes("email");
 }
 
 const EMPTY_CHANNELS: readonly ("sms" | "email")[] = Object.freeze([]);
