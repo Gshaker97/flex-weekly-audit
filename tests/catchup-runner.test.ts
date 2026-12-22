@@ -14,16 +14,16 @@ const SEND_ON = "2026-11-24";
 const LINK = `https://${CATCHUP_PAY_LINK_HOST}/client_hubs/abc123/invoices/def456`;
 const VER = "2021-07-28";
 /**
- * The provider's own shape, per channel. NOT interchangeable: the contract
- * accepts 201 for a text and only 200 for an email, and an email acceptance
- * carries its own individual id. A single fixture for both channels silently
+ * The provider's own shape, per channel. Both channels return 201 from this one
+ * endpoint, and an email acceptance additionally carries its own individual id.
+ * Keep the email branch distinct: a single fixture for both channels silently
  * fails the email half, which is exactly the half a person would not notice.
  */
 const accepted = (descriptor: { serializedBody?: string } | undefined) => {
   const isEmail = /"type"\s*:\s*"Email"/i.test(descriptor?.serializedBody ?? "");
   return {
     version: VER,
-    statusCode: isEmail ? 200 : 201,
+    statusCode: 201,
     body: {
       messageId: "m-1", conversationId: "c-1",
       ...(isEmail ? { emailMessageId: "individual-1" } : {}),

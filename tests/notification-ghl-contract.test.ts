@@ -538,14 +538,24 @@ function nativeAcceptance(policy?: GhlSmsReceiptSuffixPolicy) {
   const built = buildGhlMessageRequest({ ...input(), smsReceiptSuffixPolicy: policy });
   return parseGhlAcceptance(built, http({ messageId: "message-1", conversationId: "conversation-1" }, 201));
 }
-test("native SMS 201 and existing 200 mean acceptance only; Email 201 is still unverified", () => {
-  for (const status of [200, 201]) {
-    const result = parseGhlAcceptance(buildGhlMessageRequest(input()), http({ messageId: "message-1", conversationId: "conversation-1" }, status));
-    assert.equal(result.state, "accepted"); assert.equal(result.deliveryConfirmed, false);
-    assert.equal(result.retryAllowed, false); assert.equal(result.invoiceAttributionVerified, false);
+test("200 and 201 both mean acceptance only, on either channel", () => {
+  for (const channel of ["sms", "email"] as const) {
+    for (const status of [200, 201]) {
+      const result = parseGhlAcceptance(buildGhlMessageRequest(input(channel)),
+        http({ messageId: "message-1", conversationId: "conversation-1" }, status));
+      assert.equal(result.state, "accepted", `${channel} ${status}`); assert.equal(result.deliveryConfirmed, false);
+      assert.equal(result.retryAllowed, false); assert.equal(result.invoiceAttributionVerified, false);
+    }
   }
-  const result = parseGhlAcceptance(buildGhlMessageRequest(input("email")), http({ messageId: "message-1", conversationId: "conversation-1" }, 201));
-  assert.equal(result.state, "unknown"); assert.equal(result.retryAllowed, false);
+});
+test("a status that is neither 200 nor 201 is never acceptance, on either channel", () => {
+  for (const channel of ["sms", "email"] as const) {
+    for (const status of [0, 202, 204, 400, 401, 403, 404, 429, 500]) {
+      const result = parseGhlAcceptance(buildGhlMessageRequest(input(channel)),
+        http({ messageId: "message-1", conversationId: "conversation-1" }, status));
+      assert.equal(result.state, "unknown", `${channel} ${status}`); assert.equal(result.retryAllowed, false);
+    }
+  }
 });
 test("201 cannot wash away bad IDs, error outcomes, aliases, wrong version or an unbound construction", () => {
   const built = buildGhlMessageRequest(input()), valid = { messageId: "message-1", conversationId: "conversation-1" };
