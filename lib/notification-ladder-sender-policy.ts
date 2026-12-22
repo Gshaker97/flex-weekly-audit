@@ -126,55 +126,58 @@ export function ladderCustomerChannels(dayPastDue: number): readonly ("sms" | "e
 const EMPTY_CHANNELS: readonly ("sms" | "email")[] = Object.freeze([]);
 
 /**
- * WHO THE LADDER'S EMAILS COME FROM, and the one thing nobody can prove yet.
+ * WHO THE LADDER'S EMAILS COME FROM.
  *
  * Added 2026-11-28, when the ladder gained a send path. Until then only the
  * text had a pinned sender, because only the text was ever going to be sent.
  *
- * THE ADDRESS is the location's own, read from GoHighLevel read-only on
- * 2026-11-24: the Flexx Landscaping location record carries
- * `preston@flexxlandscaping.com` as both `location.email` and
- * `location.business.email`, and it is the only address GoHighLevel exposes for
- * the location itself. Staff logins are not the location's sending identity, so
- * none of them is pinned. It is reused from `catchup-sender-policy.ts` rather
- * than restated, so the catch-up and the ladder cannot drift apart about who
- * the company is.
+ * THE SENDING DOMAIN IS NOW VERIFIED (2026-12-22), and the email half is open.
+ * `lc.flexxlandscaping.com` was added as a dedicated sending domain on the
+ * Flexx Landscaping location and its six DNS records - SPF, DKIM, the tracking
+ * CNAME, two Mailgun MX and a subdomain DMARC - were published at the registrar
+ * and confirmed on both authoritative nameservers before GoHighLevel was asked
+ * to check them. GoHighLevel reports all six verified, SSL issued, and the
+ * domain "verified and ready to send".
  *
- * THE SENDING DOMAIN IS NOT VERIFIED, and that is why the email half holds.
- * GoHighLevel exposes no endpoint that reports a verified sending identity or a
- * dedicated domain - all three documented paths 404 - so nothing in code can
- * establish it. What IS established is what happens without it: on 2026-11-24
- * the catch-up sent 16 emails through this account and every one of them came
- * back with no usable outcome, against 15 texts that were delivered. So an
- * unverified domain here is not a theoretical deliverability worry, it is a
- * measured total failure.
+ * THE ADDRESS is `info@flexxlandscaping.com`, set as the domain's dedicated
+ * header in the same pass. A subdomain does NOT force the From address onto
+ * that subdomain: GoHighLevel's own setup page states that sending through a
+ * subdomain still allows a root-domain From address, which is why the company
+ * writes as itself while GoHighLevel's sending reputation stays walled off on
+ * `lc.`. The mailbox was confirmed to exist and be active in the company's
+ * Google Workspace - it was NOT assumed, and no test email was sent to find
+ * out. The previous address, `preston@flexxlandscaping.com`, was the location
+ * record's own and was the best available while no domain was verified.
  *
- * The owner's decision (2026-11-28) is therefore that the email half HOLDS
- * CLEANLY with a reason rather than being attempted and failing. The text still
- * goes. That is a deliberate exception to "one text and one email, or neither":
- * attempting an email that cannot arrive buys nothing and burns a ledger row
- * that can never be released, which would stop the email ever being sent once
- * the domain IS verified.
+ * WHY THE FLAG BELOW IS STILL NOT AN ENVIRONMENT VARIABLE. The reasoning that
+ * put it here has not changed just because it is now true. A variable would let
+ * a deployment assert a fact about a domain that nobody looked at. A person
+ * looked at this one, in the GoHighLevel UI, and that is what this commit
+ * records. If the domain is ever removed or fails re-verification, this goes
+ * back to false the same way: in a reviewed change, not a redeploy.
  *
- * TO TURN THE EMAIL HALF ON, a person verifies the sending domain in the
- * GoHighLevel UI and then flips `sendingDomainVerified` to true in this file,
- * in a reviewed change. It is NOT an environment variable on purpose: a
- * variable would let a deployment assert a fact about a domain that nobody
- * looked at.
+ * WHAT THIS DOES NOT CLAIM. A verified domain is permission to send, not proof
+ * of arrival. It does not mean mail will land in an inbox: GoHighLevel warns
+ * that a new sending domain needs two to four weeks of warm-up before inbox
+ * providers trust it, and this one has no sending history at all. The measured
+ * failure that justified the hold - 16 emails on 2026-11-24, every one with no
+ * usable outcome, against 15 texts delivered - was an unverified-domain
+ * failure. Clearing it removes that cause; it does not promise delivery.
  */
 export const LADDER_EMAIL_SENDER = Object.freeze({
-  address: "preston@flexxlandscaping.com",
+  address: "info@flexxlandscaping.com",
   channel: "email",
   scope: "conversations/message.write",
-  source: "ghl-location-record" as const,
-  observedOn: "2026-11-24" as const,
-  evidenceRef: "GET /locations/<id>: location.email and location.business.email",
-  approvalRef: "owner-approved-2026-11-28-ladder-email-sender",
+  source: "ghl-dedicated-domain-header" as const,
+  observedOn: "2026-12-22" as const,
+  evidenceRef: "GHL Email Services > Dedicated Domain lc.flexxlandscaping.com: verified, dedicated header info@flexxlandscaping.com",
+  approvalRef: "owner-approved-2026-12-22-ladder-email-sender-info-address",
   /**
-   * FALSE until a person confirms it in the GoHighLevel UI. While it is false
-   * the email half of every rung holds; see `ladderEmailSendingHold()`.
+   * TRUE since 2026-12-22, confirmed by a person in the GoHighLevel UI, which
+   * reports the domain "verified and ready to send". While it is false the
+   * email half of every rung holds; see `ladderEmailSendingHold()`.
    */
-  sendingDomainVerified: false as const,
+  sendingDomainVerified: true as const,
 } as const);
 
 /** The hold reason the email half carries while the domain is unverified. */

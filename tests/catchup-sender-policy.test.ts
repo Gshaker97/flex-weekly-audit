@@ -22,16 +22,16 @@ const recipient = (over: Partial<CatchupRecipientInput> = {}): CatchupRecipientI
   smsOptedOut: false, emailOptedOut: false, invoices: [invoice()], ...over,
 });
 
-test("the pinned email sender is the address GHL gives for this location", () => {
-  assert.equal(CATCHUP_EMAIL_SENDER.address, "preston@flexxlandscaping.com");
-  assert.equal(CATCHUP_EMAIL_SENDER.source, "ghl-location-record");
-  assert.ok(CATCHUP_EMAIL_SENDER.evidenceRef.includes("/locations/"));
+test("the pinned email sender is the verified domain's dedicated header", () => {
+  assert.equal(CATCHUP_EMAIL_SENDER.address, "info@flexxlandscaping.com");
+  assert.equal(CATCHUP_EMAIL_SENDER.source, "ghl-dedicated-domain-header");
+  assert.ok(CATCHUP_EMAIL_SENDER.evidenceRef.includes("lc.flexxlandscaping.com"));
 });
 
-test("THE SENDING DOMAIN IS NOT CLAIMED AS VERIFIED", () => {
-  // No API endpoint reports this, so it must stay false until a person checks
-  // the GHL UI. A true here would be an unproven deliverability claim.
-  assert.equal(CATCHUP_EMAIL_SENDER.sendingDomainVerified, false);
+test("THE SENDING DOMAIN IS CLAIMED AS VERIFIED ONLY BECAUSE A PERSON CHECKED", () => {
+  // Still no API endpoint reports this. The flag tracks what somebody confirmed
+  // in the GHL UI on 2026-12-22, and it is recorded rather than enforced.
+  assert.equal(CATCHUP_EMAIL_SENDER.sendingDomainVerified, true);
 });
 
 test("the SMS sender is the pinned ladder sender, not a second copy", () => {
