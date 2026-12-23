@@ -56,6 +56,10 @@ import { GHL_NOTIFICATION_CONTRACT, parseGhlRecipient } from "../lib/notificatio
 import { isOwing } from "../lib/invoice-settlement";
 import { ladderInternalCompanion, ladderMilestone } from "../lib/invoice-reminder-clock";
 import {
+  constructInternalAlertPair, INTERNAL_ALERT_CONTRACT,
+  type InternalAlertRecipient,
+} from "../lib/notification-internal-alert";
+import {
   constructInternalTask, internalTaskDay,
   type InternalTaskKind, type InternalTaskRequest,
 } from "../lib/notification-internal-task";
@@ -75,6 +79,50 @@ import { bootstrapInternalTaskRuntime } from "../lib/notification-internal-task-
  * on by itself.
  */
 const INTERNAL_TASK_MODE_VARIABLE = "FLEXX_LADDER_INTERNAL_TASK_MODE" as const;
+const INTERNAL_ALERT_MODE_VARIABLE = "FLEXX_LADDER_INTERNAL_ALERT_MODE" as const;
+const INTERNAL_ALERT_CONTACT_VARIABLE = "FLEXX_LADDER_INTERNAL_ALERT_CONTACT_ID" as const;
+
+/**
+ * The office contact the text and email go to, read from GoHighLevel at run
+ * time so no phone number or address is stored in a Railway variable. Only the
+ * contact id is configured. Returns null, with the reason logged, when the
+ * alert cannot be addressed - which never stops the task being raised.
+ */
+async function readOfficeRecipient(
+  displayName: string, approvalRef: string
+): Promise<{ recipient: InternalAlertRecipient | null; note: string }> {
+  const contactId = process.env[INTERNAL_ALERT_CONTACT_VARIABLE]?.trim();
+  if (!contactId) return { recipient: null, note: `${INTERNAL_ALERT_CONTACT_VARIABLE} is not set` };
+  const key = process.env.GHL_API_KEY;
+  if (!key) return { recipient: null, note: "no GHL credential" };
+  let body: any;
+  try {
+    const response = await fetch(
+      `${INTERNAL_ALERT_CONTRACT.baseUrl}/contacts/${encodeURIComponent(contactId)}`,
+      { headers: { Authorization: `Bearer ${key}`, Version: INTERNAL_ALERT_CONTRACT.version,
+        Accept: "application/json" } });
+    if (response.status !== 200) return { recipient: null, note: `contact read HTTP ${response.status}` };
+    body = await response.json();
+  } catch (error: any) {
+    return { recipient: null, note: `contact read failed (${error?.message ?? error})` };
+  }
+  const contact = body?.contact ?? body;
+  const phone = typeof contact?.phone === "string" && contact.phone.trim() ? contact.phone.trim() : null;
+  const email = typeof contact?.email === "string" && contact.email.trim() ? contact.email.trim() : null;
+  // An explicit opt-out on the office contact is still an opt-out. Staff are
+  // not exempt from the setting they themselves control.
+  const dndSms = contact?.dndSettings?.SMS?.status === "active" || contact?.dnd === true;
+  const dndEmail = contact?.dndSettings?.Email?.status === "active" || contact?.dnd === true;
+  return {
+    recipient: Object.freeze({
+      contactId, displayName, approvalRef,
+      phone: dndSms ? null : phone,
+      email: dndEmail ? null : email,
+    }),
+    note: `phone=${phone ? "present" : "ABSENT"} email=${email ? "present" : "ABSENT"}`
+      + `${dndSms ? " sms-opted-out" : ""}${dndEmail ? " email-opted-out" : ""}`,
+  };
+}
 
 /** Angie's GoHighLevel user id is an account identifier, so it is never in git. */
 function internalAssignee() {
@@ -577,6 +625,9 @@ async function main(): Promise<void> {
       // column only accepts sms or email. So a title that already exists is
       // treated as done, never raised again.
       const existingByContact = new Map<string, Set<string>>();
+      const alertMode = process.env[INTERNAL_ALERT_MODE_VARIABLE];
+      // Read once, on the first task that actually gets created, and reused.
+      let office: InternalAlertRecipient | null | undefined = undefined;
       for (const w of wanted) {
         if (!runtime) break;
         if (!w.contactId) {
@@ -625,6 +676,52 @@ async function main(): Promise<void> {
         if (outcome.state === "created_and_confirmed" || outcome.state === "attempted_unconfirmed") {
           existingByContact.get(w.contactId)!.add(title);
         }
+        // ---- the nudge: a text and an email about the task just raised ----
+        // Only for a task CONFIRMED created. A nudge for a task that may not
+        // exist sends somebody looking for nothing, and a re-run would repeat
+        // it; a confirmed creation happens at most once per title.
+        if (outcome.state === "created_and_confirmed" && alertMode === "live") {
+          if (office === undefined) {
+            const read = await readOfficeRecipient(assignee.displayName, assignee.approvalRef);
+            office = read.recipient;
+            console.log(`${TAG}   office alert recipient: ${read.note}`);
+          }
+          if (!office) {
+            console.log(`${TAG}   no office alert sent: recipient unavailable (the task still stands)`);
+          } else {
+            const pair = constructInternalAlertPair({
+              kind: w.kind, recipient: office, invoiceNumber: w.invoiceNumber,
+              balanceMinor: w.balanceMinor, currency: w.currency, dueOn: w.dueOn,
+            });
+            // Each half is independent here, unlike a customer's pair: the
+            // office's risk is hearing nothing at all, so a missing number
+            // holds only the text and the email still goes.
+            for (const [channel, built] of [["text", pair.sms], ["email", pair.email]] as const) {
+              if (built.state !== "constructed_disabled" || !built.descriptor) {
+                console.log(`${TAG}   office ${channel} HELD: [${built.reasons.join("; ")}]`);
+                continue;
+              }
+              try {
+                const response = await fetch(built.descriptor.url, {
+                  method: "POST",
+                  headers: { Authorization: `Bearer ${process.env.GHL_API_KEY}`,
+                    Version: INTERNAL_ALERT_CONTRACT.version, Accept: "application/json",
+                    "Content-Type": "application/json" },
+                  body: built.descriptor.serializedBody,
+                });
+                const ok = response.status === 200 || response.status === 201;
+                console.log(`${TAG}   office ${channel} ${ok ? "SENT" : "FAILED"} HTTP ${response.status}`);
+              } catch (error: any) {
+                // One attempt only. A second could double-send a nudge.
+                console.log(`${TAG}   office ${channel} outcome UNKNOWN (${error?.message ?? error}) - NOT retried`);
+              }
+            }
+          }
+        } else if (outcome.state === "created_and_confirmed" && alertMode !== "live") {
+          console.log(`${TAG}   would also text and email ${assignee.displayName} `
+            + `(set ${INTERNAL_ALERT_MODE_VARIABLE}=live to actually send)`);
+        }
+
         if (outcome.state === "attempted_unconfirmed") {
           console.log(`${TAG}   ^ a POST went out and could not be confirmed. A PERSON MUST CHECK `
             + `${assignee.displayName}'s task list for #${w.invoiceNumber} before this runs again.`);
