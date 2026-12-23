@@ -104,10 +104,11 @@ export function ladderMilestone(category: InvoiceReminderCategory, dayPastDue: n
 /**
  * A homeowner rung that ALSO raises a task for the office, or null.
  *
- * Day 15 is the only one. The printed maintenance protocol pairs the day 15
- * customer text and email with "OFFICE ADMIN WILL RECEIVE A TEXT AND EMAIL TO
- * ADD LATE FEE", so the rung has two audiences, not one. Every other rung has a
- * single audience and returns null here.
+ * There are two: day 15 and day 30. The printed maintenance protocol pairs the
+ * day 15 customer message with "OFFICE ADMIN WILL RECEIVE A TEXT AND EMAIL TO
+ * ADD LATE FEE", and the day 30 text with an alert to remove the customer from
+ * the schedule. Both rungs therefore have two audiences, not one. Every other
+ * rung has a single audience and returns null here.
  *
  * WHY THIS IS NOT A SECOND ENTRY IN `milestones`. `ladderMilestone` answers
  * "what is day N of this ladder" with one step, and every caller is written
@@ -125,12 +126,16 @@ export function ladderMilestone(category: InvoiceReminderCategory, dayPastDue: n
  */
 export function ladderInternalCompanion(
   category: InvoiceReminderCategory, dayPastDue: number
-): "day15-late-fee" | null {
+): "day15-late-fee" | "day30-remove-from-schedule" | null {
   if (!Object.hasOwn(milestones, category) || !Number.isSafeInteger(dayPastDue)) return null;
-  if (category !== "maintenance" || dayPastDue !== 15) return null;
+  if (category !== "maintenance") return null;
+  const kind = dayPastDue === 15 ? "day15-late-fee" as const
+    : dayPastDue === 30 ? "day30-remove-from-schedule" as const
+    : null;
+  if (!kind) return null;
   const step = ladderMilestone(category, dayPastDue);
   // Only ever a companion TO a homeowner rung that really exists.
-  return step && step.audience === "homeowner" ? "day15-late-fee" : null;
+  return step && step.audience === "homeowner" ? kind : null;
 }
 
 /** Pure planning only: not send eligibility, enrollment, a fee, or suspension.
