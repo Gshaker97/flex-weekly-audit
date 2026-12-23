@@ -170,3 +170,25 @@ test("every reason is reported at once, deduplicated and sorted", () => {
   assert.deepEqual([...result.reasons], [...result.reasons].sort());
   assert.equal(new Set(result.reasons).size, result.reasons.length);
 });
+
+test("the day 30 remove-from-schedule task states it has changed nothing", () => {
+  const built = constructInternalTask({
+    kind: "day30-remove-from-schedule",
+    assignee: { userId: "u1", displayName: "Angie", approvalRef: "owner-approved" },
+    contactId: "contact1", invoiceNumber: "7226", invoiceId: "inv-1",
+    dueOn: "2026-12-22", balanceMinor: 16_000, currency: "USD",
+  });
+  assert.equal(built.state, "constructed_disabled");
+  const body = built.descriptor!.body;
+  assert.match(body.title, /Decide on removing from the schedule #7226/);
+  assert.match(body.body, /DECISION for you to make/);
+  assert.match(body.body, /No visit, job or schedule has been changed automatically/);
+  assert.equal(internalTaskDay("day30-remove-from-schedule"), 30);
+});
+
+test("every task kind knows its own day, so none can be scheduled onto another", () => {
+  assert.equal(internalTaskDay("day15-late-fee"), 15);
+  assert.equal(internalTaskDay("day21-call"), 21);
+  assert.equal(internalTaskDay("day30-remove-from-schedule"), 30);
+  assert.equal(internalTaskDay("day35-collections"), 35);
+});

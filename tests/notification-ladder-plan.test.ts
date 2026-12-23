@@ -323,8 +323,10 @@ test("day 15 maintenance raises an office task ALONGSIDE the customer message", 
 });
 
 test("no other rung raises an office task, and irrigation day 15 never does", () => {
+  // 15 and 30 are the two companion days; 30 was added 2026-12-22 for the
+  // protocol's "remove from schedule" alert, so it is no longer in this list.
   const assignee = { userId: "angieUser123", displayName: "Angie", approvalRef: "owner-approved-test" };
-  for (const day of [10, 20, 25, 30]) {
+  for (const day of [10, 20, 25]) {
     const rung = step({ dayPastDue: day, category: "maintenance", assignee });
     const action = planLadderDay([rung], rung.today).actions[0];
     if (action.kind !== "send_message") continue;
@@ -346,4 +348,32 @@ test("without an assignee the customer message STILL goes and the task is report
   if (action.kind !== "send_message") return;
   assert.equal(action.companionTask, null);
   assert.deepEqual(action.companionTaskHeldReasons, ["no_assignee"]);
+});
+
+// ---------------------------------------------------------------------------
+// Day 30 also raises an office step: decide on removing from the schedule.
+// The protocol pairs the day 30 TEXT with that alert. Day 30 sends no email,
+// so the companion rides on a text-only rung.
+// ---------------------------------------------------------------------------
+test("day 30 raises the remove-from-schedule step beside its text-only rung", () => {
+  const assignee = { userId: "angieUser123", displayName: "Angie", approvalRef: "owner-approved-test" };
+  const rung = step({ dayPastDue: 30, category: "maintenance", assignee });
+  const action = planLadderDay([rung], rung.today).actions[0];
+  assert.equal(action.kind, "send_message");
+  if (action.kind !== "send_message") return;
+  assert.deepEqual([...action.channels], ["sms"], "day 30 is still text only");
+  assert.equal(action.email, null);
+  assert.equal(action.companionTaskKind, "day30-remove-from-schedule");
+  assert.equal(action.companionTask?.kind, "day30-remove-from-schedule");
+});
+
+test("the two companion days are 15 and 30, and nothing else", () => {
+  const assignee = { userId: "angieUser123", displayName: "Angie", approvalRef: "owner-approved-test" };
+  const seen: number[] = [];
+  for (const day of [10, 15, 20, 25, 30]) {
+    const rung = step({ dayPastDue: day, category: "maintenance", assignee });
+    const action = planLadderDay([rung], rung.today).actions[0];
+    if (action.kind === "send_message" && action.companionTask) seen.push(day);
+  }
+  assert.deepEqual(seen, [15, 30]);
 });

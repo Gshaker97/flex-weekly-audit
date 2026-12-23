@@ -4,6 +4,7 @@
  *
  *   day 15  add the 3% late fee to the past-due invoice
  *   day 21  call the customer about the past-due invoice
+ *   day 30  decide whether to remove the customer from the schedule
  *   day 35  take the invoice to collections
  *
  * WHY DAY 15 EXISTS (added 2026-12-22 on the owner's instruction).
@@ -78,7 +79,8 @@ export const INTERNAL_TASK_CONTRACT = Object.freeze({
   maximumAttempts: 1,
 } as const);
 
-export type InternalTaskKind = "day15-late-fee" | "day21-call" | "day35-collections";
+export type InternalTaskKind =
+  | "day15-late-fee" | "day21-call" | "day30-remove-from-schedule" | "day35-collections";
 
 /**
  * The staff member a task is assigned to. The id is a GoHighLevel user id and
@@ -163,6 +165,16 @@ const TASKS: Readonly<Record<InternalTaskKind, Readonly<{ day: number; title: st
         "Day 21 of the past-due ladder: a phone call to the customer.",
         "Texts were sent at days 10, 15 and 20. The invoice is still unpaid.",
         "Please call and record the outcome on this task.",
+      ]),
+    }),
+    "day30-remove-from-schedule": Object.freeze({
+      day: 30,
+      title: "Decide on removing from the schedule",
+      lines: Object.freeze([
+        "Day 30 of the past-due ladder: the policy raises removal from the schedule.",
+        "The day 30 text has gone out. The invoice is still unpaid.",
+        "This is a DECISION for you to make, not something the system has done.",
+        "No visit, job or schedule has been changed automatically, and none will be.",
       ]),
     }),
     "day35-collections": Object.freeze({

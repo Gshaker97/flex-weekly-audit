@@ -54,8 +54,11 @@ import { createLadderTransport, LADDER_TRANSPORT_MODE } from "../lib/ladder-tran
 import { createPrismaNotificationLedger } from "../lib/notification-ledger";
 import { GHL_NOTIFICATION_CONTRACT, parseGhlRecipient } from "../lib/notification-ghl-contract";
 import { isOwing } from "../lib/invoice-settlement";
-import { ladderInternalCompanion } from "../lib/invoice-reminder-clock";
-import { internalTaskDay, type InternalTaskRequest } from "../lib/notification-internal-task";
+import { ladderInternalCompanion, ladderMilestone } from "../lib/invoice-reminder-clock";
+import {
+  constructInternalTask, internalTaskDay,
+  type InternalTaskKind, type InternalTaskRequest,
+} from "../lib/notification-internal-task";
 import { bootstrapInternalTaskRuntime } from "../lib/notification-internal-task-runtime";
 
 /**
@@ -231,6 +234,15 @@ async function main(): Promise<void> {
   const assignee = internalAssignee();
   console.log(`${TAG} internal assignee: ${assignee ? "configured" : "ABSENT (no office task can be raised)"}`);
 
+  /**
+   * The office's own rungs: days 21 and 35, which message no customer.
+   * Before 2026-12-22 the loop below dropped these with a bare `continue` - no
+   * step, no task, not even a skipped line - so the day 21 call and the day 35
+   * collections decision had never reached anybody in the live path.
+   */
+  const internalRungs: Array<{ kind: InternalTaskKind; invoiceNumber: string; invoiceId: string;
+    contactId: string | null; balanceMinor: number; currency: string; dueOn: string }> = [];
+
   const steps: LadderStepInput[] = [];
   const stepRows: typeof cached = [];
   const skipped: string[] = [];
@@ -241,7 +253,24 @@ async function main(): Promise<void> {
       skipped.push(`#${row.invoiceNumber ?? "?"} eligible but no milestone or usable category`);
       continue;
     }
-    if (row.audience === "internal") continue;
+    if (row.audience === "internal") {
+      // Days 21 and 35 (and day 21 for irrigation too, which is where its
+      // ladder stops). The milestone decides, so a category that has no such
+      // rung cannot be given one here.
+      const milestone = ladderMilestone(category, row.milestoneDay);
+      const kind: InternalTaskKind | null = row.milestoneDay === 21 ? "day21-call"
+        : row.milestoneDay === 35 ? "day35-collections" : null;
+      if (!milestone || milestone.audience !== "internal" || !kind) {
+        skipped.push(`#${row.invoiceNumber ?? "?"} day ${row.milestoneDay} internal but no task defined`);
+        continue;
+      }
+      internalRungs.push({
+        kind, invoiceNumber: row.invoiceNumber ?? "", invoiceId: row.jobberInvoiceId,
+        contactId: destinations.get(row.jobberInvoiceId)?.contactId ?? null,
+        balanceMinor: row.balanceCents ?? -1, currency: "USD", dueOn: today,
+      });
+      continue;
+    }
     if (!carriesTodaysPair.has(row.jobberInvoiceId)) {
       skipped.push(`#${row.invoiceNumber ?? "?"} another invoice carries this customer's pair today`);
       continue;
@@ -483,75 +512,123 @@ async function main(): Promise<void> {
     + `(sent=${report.summary.sent} incomplete=${report.summary.incomplete} `
     + `refused=${report.summary.refused} not attempted=${report.summary.notAttempted})`);
 
-  // ---- day 15: ask the office to add the 3% fee ----------------------------
-  // Only for a rung whose customer message ACTUALLY went out. The message is
-  // deduplicated by the ledger, so tying the task to it means one task per
-  // invoice per day 15 even if this run is repeated. A task has no idempotency
-  // key, so that tie is the whole protection: do not loosen it to "planned".
+  // ---- the office's own steps: days 15, 21, 30 and 35 ---------------------
+  // The written protocol gives the office four things to do. Until 2026-12-22
+  // the live sender dropped every internal rung on the floor without even a log
+  // line, so days 21 and 35 had never reached anyone; days 15 and 30 are
+  // companions that ride alongside a customer message.
+  //
+  // THESE ARE TASKS, NOT TEXTS. The protocol says the office is texted and
+  // emailed. The account owner decided on 2026-11-18 that a task is the right
+  // shape instead: a notification arrives and can be missed, a task stays until
+  // someone closes it. That decision is deliberately kept here.
   const taskMode = process.env[INTERNAL_TASK_MODE_VARIABLE];
   const sentNumbers = new Set(report.rows
     .filter(row => row.outcomes.some(outcome => outcome.state === "sent"))
     .map(row => row.invoiceNumber));
-  const officeTasks = steps
-    .filter(step => sentNumbers.has(step.invoiceNumber)
-      && ladderInternalCompanion(step.category, step.dayPastDue) !== null);
 
-  if (officeTasks.length || taskMode === "live") {
-    console.log(`\n${TAG} ===== day 15: add the 3% late fee (office) =====`);
+  type Wanted = { kind: InternalTaskKind; invoiceNumber: string; invoiceId: string;
+    contactId: string | null; balanceMinor: number; currency: string; dueOn: string; why: string };
+  const wanted: Wanted[] = [];
+
+  // Companions: only where the customer's message actually went out. The ledger
+  // deduplicates that message, so this also bounds the companion.
+  for (const step of steps) {
+    const kind = ladderInternalCompanion(step.category, step.dayPastDue);
+    if (!kind || !sentNumbers.has(step.invoiceNumber)) continue;
+    wanted.push({ kind, invoiceNumber: step.invoiceNumber, invoiceId: step.invoiceId,
+      contactId: step.homeownerContactId, balanceMinor: step.balanceMinor,
+      currency: step.currency, dueOn: step.scheduledOn, why: `day ${step.dayPastDue} companion` });
   }
-  if (!officeTasks.length) {
-    if (taskMode === "live") console.log(`${TAG} nothing reached day 15 with a delivered message today`);
-  } else if (!assignee) {
-    for (const step of officeTasks) {
-      console.log(`${TAG} #${step.invoiceNumber} WOULD ask the office to add the fee - HELD: no assignee configured`);
-    }
-    console.log(`${TAG} set FLEXX_LADDER_INTERNAL_ASSIGNEE_ID / _NAME / _APPROVAL_REF to enable`);
-  } else if (taskMode !== "live") {
-    for (const step of officeTasks) {
-      console.log(`${TAG} #${step.invoiceNumber} WOULD ask ${assignee.displayName} to add the 3% fee `
-        + `(report only; set ${INTERNAL_TASK_MODE_VARIABLE}=live to actually raise it)`);
-    }
+  // Internal rungs: days 21 and 35 have no customer message to ride on.
+  for (const rung of internalRungs) {
+    wanted.push({ ...rung, why: `day ${internalTaskDay(rung.kind)} internal rung` });
+  }
+
+  if (!wanted.length) {
+    console.log(`\n${TAG} office steps: none today`);
   } else {
-    const locationId = process.env.GHL_LOCATION_ID ?? "";
-    let runtime;
-    try {
-      runtime = bootstrapInternalTaskRuntime({
-        locationId, action: "one-attempt", service: "recurring-cron",
-        expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
-      });
-    } catch (err: any) {
-      console.log(`${TAG} office tasks HELD: runtime refused to start (${err?.message ?? err})`);
-      runtime = null;
-    }
-    for (const step of officeTasks) {
-      if (!runtime) break;
-      const contactId = step.homeownerContactId;
-      if (!contactId) {
-        console.log(`${TAG} #${step.invoiceNumber} HELD: no contact to hang the task on`);
-        continue;
+    console.log(`\n${TAG} ===== the office's steps today =====`);
+    if (!assignee) {
+      for (const w of wanted) {
+        console.log(`${TAG} #${w.invoiceNumber} ${w.kind} (${w.why}) HELD: no assignee configured`);
       }
-      if (internalTaskDay("day15-late-fee") !== step.dayPastDue) {
-        console.log(`${TAG} #${step.invoiceNumber} HELD: companion day mismatch`);
-        continue;
+      console.log(`${TAG} set FLEXX_LADDER_INTERNAL_ASSIGNEE_ID / _NAME / _APPROVAL_REF to enable`);
+    } else if (taskMode !== "live") {
+      for (const w of wanted) {
+        console.log(`${TAG} #${w.invoiceNumber} WOULD raise "${w.kind}" for ${assignee.displayName} `
+          + `(${w.why}; report only - set ${INTERNAL_TASK_MODE_VARIABLE}=live to actually raise it)`);
       }
-      const request: InternalTaskRequest = {
-        kind: "day15-late-fee", assignee, contactId,
-        invoiceNumber: step.invoiceNumber, invoiceId: step.invoiceId,
-        dueOn: step.scheduledOn, balanceMinor: step.balanceMinor, currency: step.currency,
-      };
-      let outcome;
+    } else {
+      let runtime: ReturnType<typeof bootstrapInternalTaskRuntime> | null = null;
       try {
-        outcome = await runtime.create(request);
+        runtime = bootstrapInternalTaskRuntime({
+          locationId: process.env.GHL_LOCATION_ID ?? "", action: "one-attempt",
+          service: "recurring-cron",
+          expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+        });
       } catch (err: any) {
-        console.log(`${TAG} #${step.invoiceNumber} office task FAILED: ${err?.message ?? err} - NOT retried`);
-        continue;
+        console.log(`${TAG} office steps HELD: runtime refused to start (${err?.message ?? err})`);
       }
-      console.log(`${TAG} #${step.invoiceNumber} office task ${outcome.state}`
-        + (outcome.taskId ? ` id=${outcome.taskId}` : "")
-        + (outcome.reasons.length ? ` [${outcome.reasons.join("; ")}]` : ""));
-      if (outcome.state === "attempted_unconfirmed") {
-        console.log(`${TAG}   ^ a POST went out and could not be confirmed. A PERSON MUST CHECK `
-          + `Angie's task list for #${step.invoiceNumber} before this is run again.`);
+      // One read of each contact's existing tasks, reused for every rung on that
+      // contact. This is the ONLY thing standing between a re-run and a second
+      // copy of the same task in a colleague's list: a task carries no
+      // idempotency key and the ledger cannot hold one, because its channel
+      // column only accepts sms or email. So a title that already exists is
+      // treated as done, never raised again.
+      const existingByContact = new Map<string, Set<string>>();
+      for (const w of wanted) {
+        if (!runtime) break;
+        if (!w.contactId) {
+          console.log(`${TAG} #${w.invoiceNumber} ${w.kind} HELD: no contact to hang the task on`);
+          continue;
+        }
+        const request: InternalTaskRequest = {
+          kind: w.kind, assignee, contactId: w.contactId,
+          invoiceNumber: w.invoiceNumber, invoiceId: w.invoiceId,
+          dueOn: w.dueOn, balanceMinor: w.balanceMinor, currency: w.currency,
+        };
+        const built = constructInternalTask(request);
+        if (built.state !== "constructed_disabled" || !built.descriptor) {
+          console.log(`${TAG} #${w.invoiceNumber} ${w.kind} HELD: [${built.reasons.join("; ")}]`);
+          continue;
+        }
+        const title = built.descriptor.body.title;
+
+        if (!existingByContact.has(w.contactId)) {
+          try {
+            const open = await runtime.list(w.contactId);
+            existingByContact.set(w.contactId, new Set(open.map(task => task.title)));
+          } catch (err: any) {
+            // Cannot prove absence, so do not write. A missed task is recoverable
+            // by a person; a duplicate in their list is noise they cannot undo.
+            console.log(`${TAG} #${w.invoiceNumber} ${w.kind} HELD: could not read existing tasks `
+              + `(${err?.message ?? err}) - not raised, to avoid a duplicate`);
+            continue;
+          }
+        }
+        if (existingByContact.get(w.contactId)!.has(title)) {
+          console.log(`${TAG} #${w.invoiceNumber} ${w.kind} already on the contact - not raised again`);
+          continue;
+        }
+
+        let outcome;
+        try {
+          outcome = await runtime.create(request);
+        } catch (err: any) {
+          console.log(`${TAG} #${w.invoiceNumber} ${w.kind} FAILED: ${err?.message ?? err} - NOT retried`);
+          continue;
+        }
+        console.log(`${TAG} #${w.invoiceNumber} ${w.kind} ${outcome.state}`
+          + (outcome.taskId ? ` id=${outcome.taskId}` : "")
+          + (outcome.reasons.length ? ` [${outcome.reasons.join("; ")}]` : ""));
+        if (outcome.state === "created_and_confirmed" || outcome.state === "attempted_unconfirmed") {
+          existingByContact.get(w.contactId)!.add(title);
+        }
+        if (outcome.state === "attempted_unconfirmed") {
+          console.log(`${TAG}   ^ a POST went out and could not be confirmed. A PERSON MUST CHECK `
+            + `${assignee.displayName}'s task list for #${w.invoiceNumber} before this runs again.`);
+        }
       }
     }
   }
